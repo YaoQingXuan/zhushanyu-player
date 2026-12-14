@@ -1,4 +1,4 @@
-# Aether Player v2.0
+# 竹山雨 (Zhushanyu Player) v2.0
 
 极简高级的桌面无损本地音乐播放器（基于 **Electron + React 18 + Vite 6 + TypeScript + Tailwind CSS + Zustand + 原生 WebGL** 构建）。
 
