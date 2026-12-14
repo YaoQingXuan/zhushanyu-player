@@ -1,0 +1,510 @@
+import { renderGate } from './RenderGate'
+
+export interface AudioEngineSnapshot {
+  isPlaying: boolean
+  isBuffering: boolean
+  currentTime: number
+  duration: number
+  volume: number
+  muted: boolean
+  error: string | null
+}
+
+/**
+ * Decoupled 3-band normalized energies (strictly 0.0 - 1.0)
+ * - bass:   20Hz - 150Hz   (kick & bassline)
+ * - mid:    250Hz - 2000Hz (vocals & lead instruments)
+ * - treble: 4000Hz+        (cymbals & crisp overtones)
+ */
+export interface AudioBandEnergies {
+  bass: number
+  mid: number
+  treble: number
+}
+
+export type AudioEngineEvents = {
+  onStateChange?: (snapshot: AudioEngineSnapshot) => void
+  onTimeUpdate?: (currentTime: number, duration: number) => void
+  onEnded?: () => void
+  onError?: (message: string) => void
+}
+
+// Asymmetric EMA physical damping constants (calibrated to 60Hz reference frame)
+const BASS_ATTACK_RETENTION = 0.32   // Fast attack (~68% per frame) to catch kick drum transients
+const MID_ATTACK_RETENTION = 0.46    // Smooth vocal/melody attack
+const TREBLE_ATTACK_RETENTION = 0.44 // Crisp shimmer attack without single-frame spike twitch
+const LIQUID_RELEASE_RETENTION = 0.82 // Slow ~0.82 damping release for liquid fallback feel
+
+function clamp01(val: number): number {
+  return val < 0 ? 0 : val > 1 ? 1 : val
+}
+
+/**
+ * AudioEngine Singleton
+ *
+ * Encapsulates HTMLAudioElement, Web Audio API AudioContext, MediaElementAudioSourceNode,
+ * GainNode, AnalyserNode (fftSize = 1024), and 3-band asymmetric EMA physical damping filter
+ * outside React's component lifecycle.
+ *
+ * Respects RenderGate: cancels its rAF time ticker immediately when window is minimized/hidden
+ * while native HTMLAudioElement playback & track progression continue uninterrupted.
+ */
+class AudioEngine {
+  private readonly audio: HTMLAudioElement
+  private audioContext: AudioContext | null = null
+  private sourceNode: MediaElementAudioSourceNode | null = null
+  private analyserNode: AnalyserNode | null = null
+  private gainNode: GainNode | null = null
+  private frequencyBuffer: Uint8Array<ArrayBuffer> | null = null
+
+  private listeners = new Set<AudioEngineEvents>()
+  private rafId: number | null = null
+  private loadRequestId = 0
+
+  private _volume = 0.8
+  private _muted = false
+  private _isBuffering = false
+  private _error: string | null = null
+
+  // Smoothed 3-band EMA state & reusable output object (zero per-frame GC)
+  private smoothedBands: AudioBandEnergies = { bass: 0, mid: 0, treble: 0 }
+  private lastBandSampleTime = 0
+
+  constructor() {
+    ;(window as unknown as { __AETHER_AUDIO_ENGINE_CREATED__?: boolean }).__AETHER_AUDIO_ENGINE_CREATED__ =
+      true
+    this.audio = new Audio()
+    // Must be set BEFORE assigning src so Web Audio API AnalyserNode is never CORS-tainted
+    this.audio.crossOrigin = 'anonymous'
+    this.audio.preload = 'auto'
+    this.audio.volume = this._volume
+
+    this.bindAudioElementEvents()
+
+    // Zero-GPU background gate: halt rAF ticker when hidden/minimized, resume when visible
+    renderGate.subscribe((active) => {
+      if (!active) {
+        this.stopTicker()
+      } else if (!this.audio.paused && !this.audio.ended) {
+        this.emitTime()
+        this.startTicker()
+      }
+    })
+  }
+
+  public static buildStreamUrl(filePath: string): string {
+    return `local-audio://track/stream?path=${encodeURIComponent(filePath)}`
+  }
+
+  /**
+   * Lazily initializes the Web Audio API graph ONCE on first playback gesture.
+   * Uses fftSize = 1024 (512 frequency bins) for crisp 3-band decoupling.
+   */
+  private async ensureAudioGraph(): Promise<void> {
+    if (!this.audioContext) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const ctx = new AudioCtx()
+      const source = ctx.createMediaElementSource(this.audio)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 1024
+      // Low internal FFT smoothing so kick transients remain intact for our asymmetric EMA filter
+      analyser.smoothingTimeConstant = 0.25
+
+      const gain = ctx.createGain()
+      gain.gain.value = this._muted ? 0 : this._volume
+
+      source.connect(analyser)
+      analyser.connect(gain)
+      gain.connect(ctx.destination)
+
+      this.audio.volume = 1
+      this.audio.muted = false
+
+      this.audioContext = ctx
+      this.sourceNode = source
+      this.analyserNode = analyser
+      this.gainNode = gain
+      this.frequencyBuffer = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount))
+    }
+
+    if (this.audioContext.state === 'suspended') {
+      await this.audioContext.resume()
+    }
+  }
+
+  /**
+   * Ensures existing HMR-preserved AudioEngine upgrades to fftSize = 1024 seamlessly.
+   */
+  public syncAnalyserConfiguration(): void {
+    if (this.analyserNode && this.analyserNode.fftSize !== 1024) {
+      this.analyserNode.fftSize = 1024
+      this.analyserNode.smoothingTimeConstant = 0.25
+      this.frequencyBuffer = new Uint8Array(new ArrayBuffer(this.analyserNode.frequencyBinCount))
+    }
+  }
+
+  private bindAudioElementEvents(): void {
+    this.audio.addEventListener('play', () => {
+      this._error = null
+      this.startTicker()
+      this.emitState()
+    })
+
+    this.audio.addEventListener('pause', () => {
+      this.stopTicker()
+      this.emitState()
+    })
+
+    this.audio.addEventListener('loadedmetadata', () => {
+      this.emitTime()
+      this.emitState()
+    })
+
+    this.audio.addEventListener('durationchange', () => {
+      this.emitTime()
+      this.emitState()
+    })
+
+    this.audio.addEventListener('timeupdate', () => {
+      // Keeps currentTime & lyric index accurate even while minimized with rAF stopped
+      this.emitTime()
+    })
+
+    this.audio.addEventListener('waiting', () => {
+      this._isBuffering = true
+      this.emitState()
+    })
+
+    this.audio.addEventListener('canplay', () => {
+      if (this._isBuffering) {
+        this._isBuffering = false
+        this.emitState()
+      }
+    })
+
+    this.audio.addEventListener('playing', () => {
+      this._isBuffering = false
+      this.startTicker()
+      this.emitState()
+    })
+
+    this.audio.addEventListener('ended', () => {
+      this.stopTicker()
+      this.emitState()
+      for (const listener of this.listeners) {
+        listener.onEnded?.()
+      }
+    })
+
+    this.audio.addEventListener('error', () => {
+      this.stopTicker()
+      this._isBuffering = false
+      const mediaErr = this.audio.error
+      const message = mediaErr
+        ? `音频解码或读取异常 (Code ${mediaErr.code})`
+        : '未知音频播放错误'
+      this._error = message
+      this.emitState()
+      for (const listener of this.listeners) {
+        listener.onError?.(message)
+      }
+    })
+  }
+
+  private startTicker(): void {
+    if (this.rafId !== null || !renderGate.isActive()) return
+    const tick = (): void => {
+      if (!renderGate.isActive() || this.audio.paused || this.audio.ended) {
+        this.rafId = null
+        return
+      }
+      this.emitTime()
+      this.rafId = window.requestAnimationFrame(tick)
+    }
+    this.rafId = window.requestAnimationFrame(tick)
+  }
+
+  private stopTicker(): void {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId)
+      this.rafId = null
+    }
+  }
+
+  private emitTime(): void {
+    const currentTime = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0
+    const duration = Number.isFinite(this.audio.duration) ? this.audio.duration : 0
+    for (const listener of this.listeners) {
+      listener.onTimeUpdate?.(currentTime, duration)
+    }
+  }
+
+  private emitState(): void {
+    const snap = this.getSnapshot()
+    for (const listener of this.listeners) {
+      listener.onStateChange?.(snap)
+    }
+  }
+
+  public getSnapshot(): AudioEngineSnapshot {
+    return {
+      isPlaying: !this.audio.paused && !this.audio.ended,
+      isBuffering: this._isBuffering,
+      currentTime: Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0,
+      duration: Number.isFinite(this.audio.duration) ? this.audio.duration : 0,
+      volume: this._volume,
+      muted: this._muted,
+      error: this._error
+    }
+  }
+
+  public subscribe(events: AudioEngineEvents): () => void {
+    this.listeners.add(events)
+    return () => {
+      this.listeners.delete(events)
+    }
+  }
+
+  public async loadTrack(filePath: string, autoPlay = true): Promise<void> {
+    const currentReqId = ++this.loadRequestId
+    this._error = null
+    this._isBuffering = true
+    this.stopTicker()
+
+    const nextUrl = AudioEngine.buildStreamUrl(filePath)
+    this.audio.pause()
+    this.audio.src = nextUrl
+    this.audio.load()
+    this.emitState()
+
+    if (!autoPlay) {
+      this._isBuffering = false
+      this.emitState()
+      return
+    }
+
+    try {
+      await this.ensureAudioGraph()
+      if (currentReqId !== this.loadRequestId) return
+      await this.audio.play()
+    } catch (err) {
+      if (currentReqId !== this.loadRequestId) return
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return
+      }
+      this._isBuffering = false
+      this._error = err instanceof Error ? err.message : '播放启动失败'
+      this.emitState()
+    }
+  }
+
+  public async play(): Promise<void> {
+    if (!this.audio.src) return
+    try {
+      await this.ensureAudioGraph()
+      await this.audio.play()
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      this._error = err instanceof Error ? err.message : '播放失败'
+      this.emitState()
+    }
+  }
+
+  public pause(): void {
+    this.audio.pause()
+  }
+
+  public async togglePlay(): Promise<void> {
+    if (this.audio.paused || this.audio.ended) {
+      await this.play()
+    } else {
+      this.pause()
+    }
+  }
+
+  public seek(targetSeconds: number): void {
+    if (!this.audio.src || !Number.isFinite(targetSeconds)) return
+    const maxDuration = Number.isFinite(this.audio.duration) ? this.audio.duration : targetSeconds
+    const clamped = Math.max(0, Math.min(targetSeconds, maxDuration || targetSeconds))
+    this.audio.currentTime = clamped
+    this.emitTime()
+  }
+
+  public setVolume(volume: number): void {
+    const clamped = Math.max(0, Math.min(1, volume))
+    this._volume = clamped
+    if (clamped > 0 && this._muted) {
+      this._muted = false
+    }
+
+    if (this.gainNode && this.audioContext) {
+      const target = this._muted ? 0 : this._volume
+      this.gainNode.gain.setTargetAtTime(target, this.audioContext.currentTime, 0.012)
+    } else {
+      this.audio.volume = this._muted ? 0 : this._volume
+    }
+    this.emitState()
+  }
+
+  public setMuted(muted: boolean): void {
+    this._muted = muted
+    if (this.gainNode && this.audioContext) {
+      const target = this._muted ? 0 : this._volume
+      this.gainNode.gain.setTargetAtTime(target, this.audioContext.currentTime, 0.012)
+    } else {
+      this.audio.muted = this._muted
+    }
+    this.emitState()
+  }
+
+  public toggleMute(): void {
+    this.setMuted(!this._muted)
+  }
+
+  public getFrequencyData(): Uint8Array | null {
+    if (!this.analyserNode || !this.frequencyBuffer) return null
+    this.analyserNode.getByteFrequencyData(this.frequencyBuffer)
+    return this.frequencyBuffer
+  }
+
+  private computeBandRms(
+    buf: Uint8Array,
+    minHz: number,
+    maxHz: number,
+    binHz: number
+  ): number {
+    const maxBinIndex = buf.length - 1
+    // Exclude bin 0 DC offset
+    const startBin = Math.max(1, Math.min(maxBinIndex, Math.floor(minHz / binHz)))
+    const endBin = Math.max(startBin, Math.min(maxBinIndex, Math.ceil(maxHz / binHz)))
+
+    let sumSq = 0
+    const count = endBin - startBin + 1
+    for (let i = startBin; i <= endBin; i++) {
+      const norm = buf[i] / 255
+      sumSq += norm * norm
+    }
+    return Math.sqrt(sumSq / count)
+  }
+
+  private applyAsymmetricEma(
+    current: number,
+    target: number,
+    attackRetention: number,
+    releaseRetention: number,
+    frameScale: number
+  ): number {
+    const retentionBase = target > current ? attackRetention : releaseRetention
+    const retention = Math.pow(retentionBase, frameScale)
+    const next = current * retention + target * (1 - retention)
+    return next < 0.0005 ? 0 : clamp01(next)
+  }
+
+  /**
+   * Samples real-time FFT spectrum (fftSize = 1024), decouples into 3 normalized bands (0.0 - 1.0),
+   * and applies asymmetric exponential moving average (fast transient attack, ~0.82 liquid release).
+   *
+   * Deduplicates calls within the same animation frame (~4ms window) so multiple visual consumers
+   * share one FFT read and never double-advance the EMA filter.
+   */
+  public sampleBandEnergies(now = performance.now()): AudioBandEnergies {
+    if (now - this.lastBandSampleTime < 4 && this.lastBandSampleTime > 0) {
+      return this.smoothedBands
+    }
+
+    const dtSec =
+      this.lastBandSampleTime > 0
+        ? Math.min(0.1, Math.max(0.004, (now - this.lastBandSampleTime) / 1000))
+        : 1 / 60
+    this.lastBandSampleTime = now
+    const frameScale = dtSec * 60
+
+    const isAudible =
+      !this.audio.paused &&
+      !this.audio.ended &&
+      !this._muted &&
+      this._volume > 0.001 &&
+      Boolean(this.analyserNode && this.frequencyBuffer && this.audioContext)
+
+    let rawBass = 0
+    let rawMid = 0
+    let rawTreble = 0
+
+    if (isAudible && this.analyserNode && this.frequencyBuffer && this.audioContext) {
+      this.analyserNode.getByteFrequencyData(this.frequencyBuffer)
+      const sampleRate = this.audioContext.sampleRate || 48000
+      const binHz = sampleRate / this.analyserNode.fftSize
+
+      // 1. Bass: 20Hz - 150Hz (kick & bass)
+      const bassRms = this.computeBandRms(this.frequencyBuffer, 20, 150, binHz)
+      rawBass = Math.pow(clamp01((bassRms - 0.035) / 0.76), 1.12)
+
+      // 2. Mid: 250Hz - 2000Hz (vocals & lead melody)
+      const midRms = this.computeBandRms(this.frequencyBuffer, 250, 2000, binHz)
+      rawMid = clamp01((midRms - 0.025) / 0.66)
+
+      // 3. Treble: 4000Hz+ up to audible ceiling (cymbals & crisp overtones)
+      const trebleCeiling = Math.max(8000, Math.min(18000, sampleRate * 0.45))
+      const trebleRms = this.computeBandRms(this.frequencyBuffer, 4000, trebleCeiling, binHz)
+      rawTreble = clamp01((trebleRms - 0.015) / 0.46)
+    }
+
+    this.smoothedBands.bass = this.applyAsymmetricEma(
+      this.smoothedBands.bass,
+      rawBass,
+      BASS_ATTACK_RETENTION,
+      LIQUID_RELEASE_RETENTION,
+      frameScale
+    )
+    this.smoothedBands.mid = this.applyAsymmetricEma(
+      this.smoothedBands.mid,
+      rawMid,
+      MID_ATTACK_RETENTION,
+      LIQUID_RELEASE_RETENTION,
+      frameScale
+    )
+    this.smoothedBands.treble = this.applyAsymmetricEma(
+      this.smoothedBands.treble,
+      rawTreble,
+      TREBLE_ATTACK_RETENTION,
+      LIQUID_RELEASE_RETENTION,
+      frameScale
+    )
+
+    return this.smoothedBands
+  }
+
+  public resetBandEnergies(): void {
+    this.smoothedBands.bass = 0
+    this.smoothedBands.mid = 0
+    this.smoothedBands.treble = 0
+    this.lastBandSampleTime = 0
+  }
+
+  public getAnalyserFftSize(): number | null {
+    return this.analyserNode?.fftSize ?? null
+  }
+
+  public hasActiveAudioGraph(): boolean {
+    return Boolean(this.audioContext && this.sourceNode && this.analyserNode)
+  }
+
+  public hasActiveRafTicker(): boolean {
+    return this.rafId !== null
+  }
+}
+
+// Preserve singleton instance across Vite HMR updates in dev mode
+const globalStore = globalThis as unknown as {
+  __AETHER_AUDIO_ENGINE_V3__?: AudioEngine
+  __AETHER_AUDIO_ENGINE__?: AudioEngine
+}
+
+export const audioEngine: AudioEngine =
+  globalStore.__AETHER_AUDIO_ENGINE_V3__ ??
+  (globalStore.__AETHER_AUDIO_ENGINE_V3__ = new AudioEngine())
+
+audioEngine.syncAnalyserConfiguration()
+globalStore.__AETHER_AUDIO_ENGINE__ = audioEngine

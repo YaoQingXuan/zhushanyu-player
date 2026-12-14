@@ -1,0 +1,303 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    background-color: #0b0c10;
+    color: #f4f4f5;
+    overflow: hidden;
+    font-family:
+      'Inter',
+      'Source Han Sans SC',
+      'Noto Sans CJK SC',
+      '思源黑体',
+      'Microsoft YaHei UI',
+      'Microsoft YaHei',
+      -apple-system,
+      BlinkMacSystemFont,
+      sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+/* True alpha transparency for Mini Floating Capsule & Desktop Lyrics windows */
+html[data-window-role='mini'],
+html[data-window-role='mini'] body,
+html[data-window-role='mini'] #root,
+html[data-window-role='desktop-lyrics'],
+html[data-window-role='desktop-lyrics'] body,
+html[data-window-role='desktop-lyrics'] #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Freeze all CSS compositor animations when window is minimized / hidden */
+.aether-render-paused *,
+.aether-render-paused *::before,
+.aether-render-paused *::after {
+  animation-play-state: paused !important;
+}
+
+/* Mode A Lyric Item: strictly zero grey background box and zero dynamic Gaussian blur */
+.lyric-dof-item {
+  background: transparent !important;
+  opacity: var(--dof-opacity, 0.28);
+}
+
+.lyric-dof-item:hover {
+  background: transparent !important;
+  opacity: 0.94;
+}
+
+/* Feathered pseudo word-by-word wave light sweep (background-clip: text) */
+.lyric-progressive-fill {
+  --lyric-prog: 0%;
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(255, 255, 255, 1) calc(var(--lyric-prog) - 3%),
+    rgba(255, 255, 255, 0.88) calc(var(--lyric-prog) + 5%),
+    rgba(255, 255, 255, 0.34) calc(var(--lyric-prog) + 18%),
+    rgba(255, 255, 255, 0.3) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/*
+ * Active lyric: genuine #FFFFFF glyphs + restrained soft dark text-shadow (crisp over bright ripple glints).
+ * Pseudo-word sweep is applied via a feathered luminance MASK (not background-clip), so the text-shadow
+ * renders correctly beneath solid white glyphs. Padding/negative-margin keeps the shadow inside the mask box.
+ */
+.lyric-sweep-mask {
+  --lyric-prog: 0%;
+  display: inline-block;
+  padding: 16px 20px;
+  margin: -16px -20px;
+  color: #ffffff;
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.45);
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    #000 calc(var(--lyric-prog) - 2%),
+    rgba(0, 0, 0, 0.76) calc(var(--lyric-prog) + 12%),
+    rgba(0, 0, 0, 0.76) 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    #000 0%,
+    #000 calc(var(--lyric-prog) - 2%),
+    rgba(0, 0, 0, 0.76) calc(var(--lyric-prog) + 12%),
+    rgba(0, 0, 0, 0.76) 100%
+  );
+}
+
+.lyric-active-translation {
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.42);
+}
+
+/* Non-active lines: clean translucent pure white (never grey/black ink), light legibility shadow */
+.lyric-inactive-text {
+  color: #ffffff;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.3);
+}
+
+/* Mode B (Kinetic Typography Engine): Staggered wave emergence + upward dissolve exit */
+@keyframes kineticUnitEnter {
+  0% {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translate3d(0, 14px, 0);
+  }
+  100% {
+    opacity: var(--unit-rest-opacity, 0.42);
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kineticLineConverge {
+  0% {
+    letter-spacing: var(--ls-enter-start, 0.16em);
+  }
+  100% {
+    letter-spacing: var(--ls-enter-end, 0.06em);
+  }
+}
+
+@keyframes kineticLineExit {
+  0% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(0, -10px, 0);
+  }
+}
+
+@keyframes kineticSubLineEnter {
+  0% {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.kinetic-unit-enter {
+  display: inline-block;
+  will-change: transform, opacity, filter;
+  /* Use backwards (not both/forwards) so inline JS sweep opacity & micro-float take over cleanly after entrance */
+  animation: kineticUnitEnter 480ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.kinetic-line-converge {
+  animation: kineticLineConverge 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.kinetic-line-exit {
+  animation: kineticLineExit 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.kinetic-sub-enter {
+  animation: kineticSubLineEnter 480ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+}
+
+.font-editorial-serif {
+  font-family:
+    'Shippori Mincho',
+    'Noto Serif JP',
+    'Yu Mincho',
+    'Hiragino Mincho ProN',
+    'Noto Serif SC',
+    'Songti SC',
+    'STSong',
+    Georgia,
+    serif;
+}
+
+/* Strict Japanese line-break & keep-all rule preventing orphaned leading punctuation or small kana */
+.japanese-strict-break {
+  line-break: strict;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+/* Mini Floating Capsule: smooth single-line slide & 3 ultra-thin micro sound bars */
+@keyframes miniLyricSlideIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.mini-lyric-slide-in {
+  animation: miniLyricSlideIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes miniSoundBarPulse {
+  0%,
+  100% {
+    height: 5px;
+    opacity: 0.55;
+  }
+  50% {
+    height: 15px;
+    opacity: 0.96;
+  }
+}
+
+.mini-bar-1 {
+  height: 7px;
+  animation: miniSoundBarPulse 1.15s ease-in-out infinite;
+}
+
+.mini-bar-2 {
+  height: 13px;
+  animation: miniSoundBarPulse 0.88s ease-in-out 0.18s infinite;
+}
+
+.mini-bar-3 {
+  height: 6px;
+  animation: miniSoundBarPulse 1.32s ease-in-out 0.36s infinite;
+}
+
+/* Desktop Lyrics: High-readability crisp dark outer stroke + pure white feathered sweep */
+.desktop-lyric-stroke-layer {
+  color: rgba(8, 10, 16, 0.92);
+  -webkit-text-stroke: 3.6px rgba(6, 8, 13, 0.95);
+  paint-order: stroke fill;
+  filter: drop-shadow(0 2px 9px rgba(0, 0, 0, 0.72));
+}
+
+.desktop-lyric-sub-stroke {
+  color: rgba(8, 10, 16, 0.9);
+  -webkit-text-stroke: 2.6px rgba(6, 8, 13, 0.94);
+  paint-order: stroke fill;
+  filter: drop-shadow(0 1px 6px rgba(0, 0, 0, 0.68));
+}
+
+.desktop-lyric-sweep-layer {
+  --lyric-prog: 100%;
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(255, 255, 255, 1) calc(var(--lyric-prog) - 2%),
+    rgba(232, 240, 255, 0.92) calc(var(--lyric-prog) + 6%),
+    rgba(255, 255, 255, 0.72) calc(var(--lyric-prog) + 18%),
+    rgba(255, 255, 255, 0.7) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Minimalist subtle scrollbar */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}

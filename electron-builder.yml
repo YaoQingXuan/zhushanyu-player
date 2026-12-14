@@ -1,0 +1,43 @@
+appId: com.aether.player
+productName: Aether Player
+copyright: Copyright © 2026 Aether Audio Lab
+
+directories:
+  buildResources: build
+  output: release
+
+asar: true
+
+files:
+  - out/**/*
+  - package.json
+  - "!node_modules/**/*"
+
+extraResources:
+  - from: build/tray.png
+    to: tray.png
+  - from: build/icon.ico
+    to: icon.ico
+
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Aether Player
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  deleteAppDataOnUninstall: false

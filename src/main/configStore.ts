@@ -1,0 +1,231 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { app } from 'electron'
+import type {
+  AmbianceMode,
+  LyricBookmark,
+  PersistedAppConfig,
+  StageMode,
+  WaveColorPreset,
+  WaveLyricStyleMode,
+  WindowPoint
+} from '../shared/types'
+
+const DEFAULT_CONFIG: PersistedAppConfig = {
+  version: 1,
+  folders: [],
+  playlist: [],
+  currentTrackPath: null,
+  playMode: 'sequence',
+  volume: 0.8,
+  muted: false,
+  quietMode: false,
+  ambianceMode: 'fluid',
+  stageMode: 'wave',
+  waveColorPreset: 'mist-blue',
+  waveLyricStyle: 'auto',
+  bookmarksByTrack: {},
+  miniWindowPos: null,
+  desktopLyricsPos: null,
+  desktopLyricsOpen: false,
+  desktopLyricsLocked: false,
+  desktopLyricsFontSize: 30,
+  desktopLyricsBilingual: true
+}
+
+let cachedConfig: PersistedAppConfig | null = null
+let writeChain: Promise<void> = Promise.resolve()
+
+function getConfigFilePath(): string {
+  return path.join(app.getPath('userData'), 'aether-player-config.json')
+}
+
+function sanitizeAmbianceMode(val: unknown): AmbianceMode {
+  if (val === 'midnight' || val === 'stardust' || val === 'fluid') {
+    return val
+  }
+  return 'fluid'
+}
+
+function sanitizeStageMode(val: unknown): StageMode {
+  if (val === 'wave' || val === 'split') {
+    return val
+  }
+  return 'wave'
+}
+
+function sanitizeWaveColorPreset(val: unknown): WaveColorPreset {
+  if (
+    val === 'mist-blue' ||
+    val === 'quiet-teal' ||
+    val === 'twilight-rose' ||
+    val === 'deep-ocean' ||
+    val === 'cover-morandi'
+  ) {
+    return val
+  }
+  return 'mist-blue'
+}
+
+function sanitizeWaveLyricStyle(val: unknown): WaveLyricStyleMode {
+  if (
+    val === 'auto' ||
+    val === 'kinetic-ripple' ||
+    val === 'editorial-cinema' ||
+    val === 'depth-horizon'
+  ) {
+    return val
+  }
+  return 'auto'
+}
+
+function sanitizeWindowPoint(raw: unknown): WindowPoint | null {
+  if (!raw || typeof raw !== 'object') return null
+  const candidate = raw as { x?: unknown; y?: unknown }
+  if (
+    typeof candidate.x === 'number' &&
+    Number.isFinite(candidate.x) &&
+    typeof candidate.y === 'number' &&
+    Number.isFinite(candidate.y)
+  ) {
+    return {
+      x: Math.round(candidate.x),
+      y: Math.round(candidate.y)
+    }
+  }
+  return null
+}
+
+function sanitizeDesktopLyricsFontSize(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.min(44, Math.max(22, Math.round(raw)))
+  }
+  return 30
+}
+
+function sanitizeBookmarks(raw: unknown): Record<string, LyricBookmark[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const result: Record<string, LyricBookmark[]> = {}
+  for (const [trackId, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue
+    const valid = list
+      .filter(
+        (b): b is LyricBookmark =>
+          Boolean(
+            b &&
+              typeof b === 'object' &&
+              typeof (b as LyricBookmark).time === 'number' &&
+              Number.isFinite((b as LyricBookmark).time) &&
+              typeof (b as LyricBookmark).text === 'string'
+          )
+      )
+      .map((b) => ({
+        time: b.time,
+        text: b.text,
+        ...(b.translation ? { translation: b.translation } : {}),
+        createdAt: typeof b.createdAt === 'number' ? b.createdAt : Date.now()
+      }))
+    if (valid.length > 0) {
+      result[trackId] = valid
+    }
+  }
+  return result
+}
+
+export async function loadAppConfig(): Promise<PersistedAppConfig> {
+  if (cachedConfig) {
+    return cachedConfig
+  }
+
+  const configPath = getConfigFilePath()
+  try {
+    const raw = await fs.promises.readFile(configPath, 'utf-8')
+    const parsed = JSON.parse(raw) as Partial<PersistedAppConfig>
+
+    const existingPlaylist = Array.isArray(parsed.playlist)
+      ? parsed.playlist.filter((item) => {
+          try {
+            return Boolean(item?.filePath && fs.existsSync(item.filePath))
+          } catch {
+            return false
+          }
+        })
+      : []
+
+    const validFolders = Array.isArray(parsed.folders)
+      ? parsed.folders.filter((dir) => {
+          try {
+            return Boolean(dir && fs.existsSync(dir))
+          } catch {
+            return false
+          }
+        })
+      : []
+
+    cachedConfig = {
+      version: 1,
+      folders: validFolders,
+      playlist: existingPlaylist,
+      currentTrackPath:
+        typeof parsed.currentTrackPath === 'string' && fs.existsSync(parsed.currentTrackPath)
+          ? parsed.currentTrackPath
+          : existingPlaylist[0]?.filePath ?? null,
+      playMode:
+        parsed.playMode === 'loop' || parsed.playMode === 'shuffle' || parsed.playMode === 'sequence'
+          ? parsed.playMode
+          : 'sequence',
+      volume:
+        typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+          ? Math.min(1, Math.max(0, parsed.volume))
+          : 0.8,
+      muted: Boolean(parsed.muted),
+      quietMode: Boolean(parsed.quietMode),
+      ambianceMode: sanitizeAmbianceMode(parsed.ambianceMode),
+      stageMode: sanitizeStageMode(parsed.stageMode),
+      waveColorPreset: sanitizeWaveColorPreset(parsed.waveColorPreset),
+      waveLyricStyle: sanitizeWaveLyricStyle(parsed.waveLyricStyle),
+      bookmarksByTrack: sanitizeBookmarks(parsed.bookmarksByTrack),
+      miniWindowPos: sanitizeWindowPoint(parsed.miniWindowPos),
+      desktopLyricsPos: sanitizeWindowPoint(parsed.desktopLyricsPos),
+      desktopLyricsOpen: Boolean(parsed.desktopLyricsOpen),
+      desktopLyricsLocked: Boolean(parsed.desktopLyricsLocked),
+      desktopLyricsFontSize: sanitizeDesktopLyricsFontSize(parsed.desktopLyricsFontSize),
+      desktopLyricsBilingual:
+        typeof parsed.desktopLyricsBilingual === 'boolean' ? parsed.desktopLyricsBilingual : true
+    }
+
+    return cachedConfig
+  } catch {
+    cachedConfig = { ...DEFAULT_CONFIG }
+    return cachedConfig
+  }
+}
+
+export async function saveAppConfig(
+  partial: Partial<PersistedAppConfig>
+): Promise<PersistedAppConfig> {
+  const current = await loadAppConfig()
+  const updated: PersistedAppConfig = {
+    ...current,
+    ...partial,
+    version: 1
+  }
+  cachedConfig = updated
+
+  const configPath = getConfigFilePath()
+  const tempPath = `${configPath}.tmp`
+  const serialized = JSON.stringify(updated, null, 2)
+
+  writeChain = writeChain
+    .then(async () => {
+      await fs.promises.mkdir(path.dirname(configPath), { recursive: true })
+      await fs.promises.writeFile(tempPath, serialized, 'utf-8')
+      await fs.promises.rename(tempPath, configPath)
+    })
+    .catch((err) => {
+      console.error('[ConfigStore] Failed to persist config:', err)
+    })
+
+  await writeChain
+  return updated
+}
