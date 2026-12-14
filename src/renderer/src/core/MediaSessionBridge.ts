@@ -148,7 +148,7 @@ export function syncSystemMediaMetadataAndState(params: {
     ms.metadata = new MediaMetadata({
       title: track.title || '未知曲目',
       artist: track.artist || '未知歌手',
-      album: track.album && track.album !== '未知专辑' ? track.album : 'Aether Player',
+      album: track.album && track.album !== '未知专辑' ? track.album : '竹山雨',
       artwork: artSrc
         ? [
             { src: artSrc, sizes: '256x256', type: artMime },

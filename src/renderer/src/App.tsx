@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import type { CompanionWindowsState } from '@shared/types'
+import type { CompanionWindowsState, WaveLyricStyleMode } from '@shared/types'
 import { FluidBackground, isBlankStageTarget } from './components/FluidBackground'
 import { LyricsView } from './components/LyricsView'
 import { ManualLyricsModal } from './components/ManualLyricsModal'
@@ -9,7 +9,7 @@ import { TitleBar } from './components/TitleBar'
 import { WaveStageView } from './components/WaveStageView'
 import { mountMainCompanionBroadcaster } from './core/CompanionSyncBridge'
 import { useImmersiveMode } from './hooks/useImmersiveMode'
-import { usePlayerStore } from './store/usePlayerStore'
+import { WAVE_LYRIC_STYLE_MODE_ORDER, usePlayerStore } from './store/usePlayerStore'
 import {
   DEFAULT_FLUID_PALETTE,
   extractPaletteFromCover,
@@ -49,6 +49,7 @@ export const App: React.FC = () => {
   const toggleQuietMode = usePlayerStore((s) => s.toggleQuietMode)
   const toggleStageMode = usePlayerStore((s) => s.toggleStageMode)
   const cycleWaveLyricStyle = usePlayerStore((s) => s.cycleWaveLyricStyle)
+  const setWaveLyricStyle = usePlayerStore((s) => s.setWaveLyricStyle)
   const adjustLyricsOffset = usePlayerStore((s) => s.adjustLyricsOffset)
   const bindDroppedLrcFile = usePlayerStore((s) => s.bindDroppedLrcFile)
 
@@ -60,6 +61,7 @@ export const App: React.FC = () => {
   const stageMode = usePlayerStore((s) => s.stageMode)
   const waveColorPreset = usePlayerStore((s) => s.waveColorPreset)
   const waveLyricStyle = usePlayerStore((s) => s.waveLyricStyle)
+  const detectedBpm = usePlayerStore((s) => s.detectedBpm)
   const activeLyricIndex = usePlayerStore((s) => s.activeLyricIndex)
   const lyricsLength = usePlayerStore((s) => s.lyrics.length)
   const plainLyricsLength = usePlayerStore((s) => s.plainLyrics.length)
@@ -73,6 +75,7 @@ export const App: React.FC = () => {
   const [isCenteredMode, setIsCenteredMode] = useState<boolean>(true)
   const [isDraggingLrc, setIsDraggingLrc] = useState(false)
   const [globalToast, setGlobalToast] = useState<string | null>(null)
+  const [isStylePickerOpen, setIsStylePickerOpen] = useState(false)
 
   const paletteRef = useRef<FluidPalette>(DEFAULT_FLUID_PALETTE)
   paletteRef.current = palette
@@ -81,6 +84,67 @@ export const App: React.FC = () => {
   const extractReqRef = useRef(0)
   const dragDepthRef = useRef(0)
   const globalToastTimerRef = useRef<number | null>(null)
+  const stylePickerTimerRef = useRef<number | null>(null)
+  const isStylePickerOpenRef = useRef(false)
+  isStylePickerOpenRef.current = isStylePickerOpen
+
+  const clearStylePickerTimer = useCallback(() => {
+    if (stylePickerTimerRef.current !== null) {
+      window.clearTimeout(stylePickerTimerRef.current)
+      stylePickerTimerRef.current = null
+    }
+  }, [])
+
+  const closeStylePicker = useCallback(() => {
+    clearStylePickerTimer()
+    setIsStylePickerOpen(false)
+  }, [clearStylePickerTimer])
+
+  const resetStylePickerTimer = useCallback(() => {
+    clearStylePickerTimer()
+    stylePickerTimerRef.current = window.setTimeout(() => {
+      setIsStylePickerOpen(false)
+      stylePickerTimerRef.current = null
+    }, 3000)
+  }, [clearStylePickerTimer])
+
+  const openOrCycleStylePicker = useCallback(() => {
+    if (!isStylePickerOpenRef.current) {
+      setIsStylePickerOpen(true)
+    } else {
+      cycleWaveLyricStyle()
+    }
+    resetStylePickerTimer()
+  }, [cycleWaveLyricStyle, resetStylePickerTimer])
+
+  const handleToggleStylePickerFromTitleBar = useCallback(() => {
+    if (isStylePickerOpenRef.current) {
+      closeStylePicker()
+    } else {
+      setIsStylePickerOpen(true)
+      resetStylePickerTimer()
+    }
+  }, [closeStylePicker, resetStylePickerTimer])
+
+  const handleSelectStyleMode = useCallback(
+    (mode: WaveLyricStyleMode) => {
+      setWaveLyricStyle(mode)
+      resetStylePickerTimer()
+    },
+    [setWaveLyricStyle, resetStylePickerTimer]
+  )
+
+  useEffect(() => {
+    if (stageMode !== 'wave') {
+      closeStylePicker()
+    }
+  }, [stageMode, closeStylePicker])
+
+  useEffect(() => {
+    return () => {
+      clearStylePickerTimer()
+    }
+  }, [clearStylePickerTimer])
 
   const { isImmersive, setImmersiveManual } = useImmersiveMode(
     isPlaylistOpen || isManualSearchOpen,
@@ -225,14 +289,31 @@ export const App: React.FC = () => {
       switch (e.code) {
         case 'ArrowLeft': {
           e.preventDefault()
-          const { currentTime, currentTrack: active } = usePlayerStore.getState()
+          const state = usePlayerStore.getState()
+          if (state.stageMode === 'wave' && isStylePickerOpenRef.current) {
+            const idx = WAVE_LYRIC_STYLE_MODE_ORDER.indexOf(state.waveLyricStyleMode)
+            const prevIdx =
+              (idx - 1 + WAVE_LYRIC_STYLE_MODE_ORDER.length) % WAVE_LYRIC_STYLE_MODE_ORDER.length
+            setWaveLyricStyle(WAVE_LYRIC_STYLE_MODE_ORDER[prevIdx])
+            resetStylePickerTimer()
+            return
+          }
+          const { currentTime, currentTrack: active } = state
           if (!active) return
           seekTo(Math.max(0, currentTime - 5))
           break
         }
         case 'ArrowRight': {
           e.preventDefault()
-          const { currentTime, duration, currentTrack: active } = usePlayerStore.getState()
+          const state = usePlayerStore.getState()
+          if (state.stageMode === 'wave' && isStylePickerOpenRef.current) {
+            const idx = WAVE_LYRIC_STYLE_MODE_ORDER.indexOf(state.waveLyricStyleMode)
+            const nextIdx = (idx + 1) % WAVE_LYRIC_STYLE_MODE_ORDER.length
+            setWaveLyricStyle(WAVE_LYRIC_STYLE_MODE_ORDER[nextIdx])
+            resetStylePickerTimer()
+            return
+          }
+          const { currentTime, duration, currentTrack: active } = state
           if (!active) return
           seekTo(Math.min(duration || currentTime + 5, currentTime + 5))
           break
@@ -257,14 +338,7 @@ export const App: React.FC = () => {
         case 'KeyT': {
           if (usePlayerStore.getState().stageMode === 'wave') {
             e.preventDefault()
-            const nextMode = cycleWaveLyricStyle()
-            const labelMap = {
-              auto: '自动智能（随曲风/BPM切换）',
-              'kinetic-ripple': '流派一：涟漪逐字',
-              'editorial-cinema': '流派二：电影诗行',
-              'depth-horizon': '流派三：时空纵深'
-            } as const
-            showGlobalToast(labelMap[nextMode])
+            openOrCycleStylePicker()
           }
           break
         }
@@ -303,7 +377,10 @@ export const App: React.FC = () => {
           break
         }
         case 'Escape': {
-          if (usePlayerStore.getState().isManualSearchOpen) {
+          if (isStylePickerOpenRef.current) {
+            e.preventDefault()
+            closeStylePicker()
+          } else if (usePlayerStore.getState().isManualSearchOpen) {
             e.preventDefault()
             usePlayerStore.getState().setManualSearchOpen(false)
           } else if (usePlayerStore.getState().isPlaylistOpen) {
@@ -410,6 +487,8 @@ export const App: React.FC = () => {
         ambianceMode={ambianceMode}
         stageMode={stageMode}
         waveColorPreset={waveColorPreset}
+        waveLyricStyle={waveLyricStyle}
+        detectedBpm={detectedBpm}
         activeLyricIndex={activeLyricIndex}
       />
 
@@ -418,6 +497,7 @@ export const App: React.FC = () => {
         isImmersive={isImmersive}
         companionWindows={companionWindows}
         palette={palette}
+        onToggleStylePicker={handleToggleStylePickerFromTitleBar}
       />
 
       {/* Global Subtle Feedback Toast */}
@@ -518,6 +598,9 @@ export const App: React.FC = () => {
             waveColorPreset={waveColorPreset}
             waveLyricStyle={waveLyricStyle}
             companionWindows={companionWindows}
+            isStylePickerOpen={isStylePickerOpen}
+            onSelectStyleMode={handleSelectStyleMode}
+            onCloseStylePicker={closeStylePicker}
           />
         </div>
       </main>

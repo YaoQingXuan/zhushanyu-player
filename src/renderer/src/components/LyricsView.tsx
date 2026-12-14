@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowUpDown,
   Bookmark,
   Clock,
   Download,
   EyeOff,
   FolderOpen,
+  Languages,
   Loader2,
   RotateCcw,
   Search
@@ -99,6 +101,10 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ isImmersive, palette }) 
   const importLocalLrcForCurrentTrack = usePlayerStore((s) => s.importLocalLrcForCurrentTrack)
   const setTrackManualInstrumental = usePlayerStore((s) => s.setTrackManualInstrumental)
   const adjustLyricsOffset = usePlayerStore((s) => s.adjustLyricsOffset)
+  const lyricsDisplayMode = usePlayerStore((s) => s.lyricsDisplayMode)
+  const toggleLyricsDisplayMode = usePlayerStore((s) => s.toggleLyricsDisplayMode)
+  const toggleSwapBilingual = usePlayerStore((s) => s.toggleSwapBilingual)
+  const hasAnyTranslation = useMemo(() => lyrics.some((l) => Boolean(l.translation)), [lyrics])
   const resetLyricsOffset = usePlayerStore((s) => s.resetLyricsOffset)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -693,7 +699,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ isImmersive, palette }) 
                         )}
                       </p>
 
-                      {line.translation && (
+                      {lyricsDisplayMode === 'bilingual' && line.translation && (
                         <p
                           className={`mt-1.5 text-[16.5px] xl:text-[17.5px] font-medium leading-snug tracking-[-0.01em] ${
                             isActive ? 'lyric-active-translation text-white/80' : 'lyric-inactive-text text-white/75'
@@ -828,6 +834,42 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ isImmersive, palette }) 
               </div>
               <div className="my-1 h-px bg-white/[0.07]" />
             </>
+          )}
+
+          {/* Bilingual Display & Manual Swap Controls */}
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="menu-toggle-lyrics-display"
+            onClick={() => {
+              setContextMenu(null)
+              const next = toggleLyricsDisplayMode()
+              showToast(next === 'bilingual' ? '歌词显示：原词 + 翻译' : '歌词显示：仅显示原词')
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-white/85 transition hover:bg-white/[0.08] hover:text-white"
+          >
+            <Languages className="h-3.5 w-3.5 text-white/65" />
+            <span>
+              {lyricsDisplayMode === 'bilingual' ? '仅显示原词' : '显示原词 + 翻译'}
+            </span>
+          </button>
+
+          {hasAnyTranslation && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="menu-swap-bilingual"
+              onClick={() => {
+                setContextMenu(null)
+                void toggleSwapBilingual().then((swapped) => {
+                  showToast(swapped ? '已互换主副歌词' : '已恢复默认主副顺序')
+                })
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-white/85 transition hover:bg-white/[0.08] hover:text-white"
+            >
+              <ArrowUpDown className="h-3.5 w-3.5 text-white/65" />
+              <span>手动互换主副歌词</span>
+            </button>
           )}
 
           {/* Three Manual Lyrics Correction Entries */}

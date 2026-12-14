@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import defaultAppIcon from '../../assets/app-icon.png'
 import {
   Captions,
   LockOpen,
@@ -35,7 +36,7 @@ export const MiniCapsuleApp: React.FC = () => {
   const hasTrack = Boolean(snapshot.title)
   const fallbackTrackLine = hasTrack
     ? `${snapshot.title} - ${snapshot.artist || '未知歌手'}`
-    : 'Aether Player · 等待播放'
+    : '竹山雨 · 等待播放'
 
   const centerPrimaryText =
     snapshot.lyricsStatus === 'synced' && snapshot.currentLyricText
@@ -114,9 +115,12 @@ export const MiniCapsuleApp: React.FC = () => {
               draggable={false}
             />
           ) : (
-            <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-white/10 to-black/60">
-              <div className="h-3.5 w-3.5 rounded-full border border-white/30 bg-white/10" />
-            </div>
+            <img
+              src={defaultAppIcon}
+              alt="竹山雨"
+              className="h-full w-full object-cover"
+              draggable={false}
+            />
           )}
         </div>
         {/* Center Vinyl Spindle Pin */}

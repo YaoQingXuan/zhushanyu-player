@@ -93,7 +93,8 @@ export function mountMainCompanionBroadcaster(getAccentColor: () => RgbTuple): (
       if (idx >= 0 && idx < st.lyrics.length) {
         const curr = st.lyrics[idx]
         currentText = curr.text
-        currentTranslation = curr.translation ?? null
+        currentTranslation =
+          st.lyricsDisplayMode === 'bilingual' ? (curr.translation ?? null) : null
         currentStartSec = Math.max(0, curr.time + st.lyricsOffset)
 
         const nxt = st.lyrics[idx + 1]
@@ -120,6 +121,7 @@ export function mountMainCompanionBroadcaster(getAccentColor: () => RgbTuple): (
       accent.join(','),
       st.isPlaying ? '1' : '0',
       st.lyricsStatus,
+      st.lyricsDisplayMode,
       currentText ?? '',
       currentTranslation ?? '',
       currentStartSec ?? '',

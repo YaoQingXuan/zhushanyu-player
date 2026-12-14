@@ -99,7 +99,7 @@ export const DesktopLyricsApp: React.FC = () => {
         ? snapshot.currentLyricText
         : hasTrack
           ? `${snapshot.title} - ${snapshot.artist || '未知歌手'}`
-          : 'Aether Player · 桌面歌词就绪'
+          : '竹山雨 · 桌面歌词就绪'
 
   const secondaryDisplayLine =
     isBilingual && snapshot.lyricsStatus === 'synced'

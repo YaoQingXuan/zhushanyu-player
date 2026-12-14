@@ -3,6 +3,7 @@ import type {
   AmbianceMode,
   LyricBookmark,
   LyricLine,
+  LyricsDisplayMode,
   LyricsHitSource,
   LyricsStatus,
   PlayMode,
@@ -21,9 +22,11 @@ import {
   syncSystemMediaPosition
 } from '../core/MediaSessionBridge'
 import { findActiveLyricIndex, parseLyricsDocument } from '../utils/lrcParser'
+import { hasAnyCjk } from '../utils/kineticTokenizer'
 import {
   resolveMoodFromMetadata,
   TransientBpmEstimator,
+  type MoodRouteContext,
   type MoodRouteResult
 } from '../utils/moodRouter'
 
@@ -46,6 +49,8 @@ interface PlayerState {
   lyricsOriginSource: LyricsHitSource
   lyricsOffset: number
   manualInstrumental: boolean
+  swapBilingual: boolean
+  lyricsDisplayMode: LyricsDisplayMode
   cleanedSearchDefaults: { title: string; artist: string }
   isManualSearchOpen: boolean
   activeLyricIndex: number
@@ -65,6 +70,7 @@ interface PlayerState {
   waveColorPreset: WaveColorPreset
   waveLyricStyleMode: WaveLyricStyleMode
   waveLyricStyle: WaveLyricStyle
+  detectedBpm: number | null
   autoRoutingNotice: { text: string; key: number } | null
   audioError: string | null
 
@@ -101,15 +107,22 @@ interface PlayerState {
   setTrackManualInstrumental: (instrumental: boolean) => Promise<void>
   adjustLyricsOffset: (deltaSeconds: number) => Promise<number>
   resetLyricsOffset: () => Promise<void>
+  toggleLyricsDisplayMode: () => LyricsDisplayMode
+  toggleSwapBilingual: () => Promise<boolean>
 }
 
 const PLAY_MODE_ORDER: PlayMode[] = ['sequence', 'loop', 'shuffle']
 const AMBIANCE_MODE_ORDER: AmbianceMode[] = ['fluid', 'midnight', 'stardust']
-const WAVE_LYRIC_STYLE_MODE_ORDER: WaveLyricStyleMode[] = [
+export const WAVE_LYRIC_STYLE_MODE_ORDER: WaveLyricStyleMode[] = [
   'auto',
   'kinetic-ripple',
   'editorial-cinema',
-  'depth-horizon'
+  'depth-horizon',
+  'vertical-poetic',
+  'swiss-editorial',
+  'phantom-echo',
+  'canvas-drift',
+  'kinetic-focal'
 ]
 
 const moodEstimator = new TransientBpmEstimator()
@@ -155,20 +168,29 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     const parsed = parseLyricsDocument(resolved.rawLyrics)
     if (parsed.mode === 'synced') {
       const currentTime = get().currentTime
+      const swap = Boolean(resolved.swapBilingual)
+      const finalLines = swap
+        ? parsed.syncedLines.map((line) =>
+            line.translation
+              ? { ...line, text: line.translation, translation: line.text }
+              : line
+          )
+        : parsed.syncedLines
       set({
-        lyrics: parsed.syncedLines,
+        lyrics: finalLines,
         plainLyrics: [],
         lyricsStatus: 'synced',
         lyricsSource: resolved.source,
         lyricsOriginSource: resolved.originSource,
         lyricsOffset: resolved.offsetSeconds,
         manualInstrumental: false,
+        swapBilingual: swap,
         cleanedSearchDefaults: {
           title: resolved.cleanedTitle,
           artist: resolved.cleanedArtist
         },
         activeLyricIndex: findActiveLyricIndex(
-          parsed.syncedLines,
+          finalLines,
           currentTime,
           resolved.offsetSeconds
         )
@@ -182,6 +204,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         lyricsOriginSource: resolved.originSource,
         lyricsOffset: resolved.offsetSeconds,
         manualInstrumental: false,
+        swapBilingual: Boolean(resolved.swapBilingual),
         cleanedSearchDefaults: {
           title: resolved.cleanedTitle,
           artist: resolved.cleanedArtist
@@ -292,6 +315,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     waveColorPreset: 'mist-blue',
     waveLyricStyleMode: 'auto',
     waveLyricStyle: 'kinetic-ripple',
+    swapBilingual: false,
+    lyricsDisplayMode: 'bilingual',
+    detectedBpm: null,
     autoRoutingNotice: null,
     audioError: null,
 
@@ -352,7 +378,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           waveColorPreset: config.waveColorPreset ?? 'mist-blue',
           waveLyricStyleMode: loadedStyleMode,
           waveLyricStyle: loadedStyleMode === 'auto' ? 'kinetic-ripple' : loadedStyleMode,
-          bookmarksByTrack: config.bookmarksByTrack ?? {}
+          bookmarksByTrack: config.bookmarksByTrack ?? {},
+          lyricsDisplayMode: config.lyricsDisplayMode ?? 'bilingual'
         })
 
         if (config.playlist.length > 0) {
@@ -496,6 +523,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         manualInstrumental: false,
         cleanedSearchDefaults: { title: track.title, artist: track.artist },
         activeLyricIndex: -1,
+        detectedBpm: null,
         autoRoutingNotice: null,
         audioError: null
       })
@@ -531,18 +559,25 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         }))
 
         // Priority 1: Metadata BPM / Genre mood routing; Priority 2: 4-second AudioEngine transient estimation
+        const moodCtx: MoodRouteContext = {
+          trackSeed: updatedTrack.id,
+          hasCjk: hasAnyCjk(`${updatedTrack.title} ${updatedTrack.artist}`)
+        }
         const applyMoodResult = (mood: MoodRouteResult): void => {
           if (token !== metadataFetchToken) return
           lastResolvedMood = mood
           if (get().waveLyricStyleMode === 'auto') {
             set({
               waveLyricStyle: mood.style,
+              detectedBpm: mood.bpm,
               autoRoutingNotice: { text: mood.label, key: ++noticeCounter }
             })
+          } else {
+            set({ detectedBpm: mood.bpm })
           }
         }
 
-        const metaMood = resolveMoodFromMetadata(detail.bpm, detail.genre)
+        const metaMood = resolveMoodFromMetadata(detail.bpm, detail.genre, moodCtx)
         if (metaMood) {
           applyMoodResult(metaMood)
         } else {
@@ -558,7 +593,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
               performance.now(),
               bands.bass,
               bands.mid,
-              bands.treble
+              bands.treble,
+              moodCtx
             )
             if (estimated) {
               stopMoodEstimatorTimer()
@@ -942,6 +978,38 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         artist: currentTrack.artist,
         offsetSeconds: 0
       })
+    },
+
+    toggleLyricsDisplayMode: () => {
+      const nextMode: LyricsDisplayMode =
+        get().lyricsDisplayMode === 'bilingual' ? 'original-only' : 'bilingual'
+      set({ lyricsDisplayMode: nextMode })
+      void window.aetherAPI.config.save({ lyricsDisplayMode: nextMode })
+      return nextMode
+    },
+
+    toggleSwapBilingual: async () => {
+      const { currentTrack, swapBilingual, lyrics, currentTime, lyricsOffset } = get()
+      if (!currentTrack) return swapBilingual
+      const nextSwap = !swapBilingual
+      const swappedLines = lyrics.map((line) =>
+        line.translation
+          ? { ...line, text: line.translation, translation: line.text }
+          : line
+      )
+      set({
+        swapBilingual: nextSwap,
+        lyrics: swappedLines,
+        activeLyricIndex: findActiveLyricIndex(swappedLines, currentTime, lyricsOffset)
+      })
+      await window.aetherAPI.library.updateLyricsSwapBilingual({
+        trackId: currentTrack.id,
+        filePath: currentTrack.filePath,
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        swapBilingual: nextSwap
+      })
+      return nextSwap
     }
   }
 })

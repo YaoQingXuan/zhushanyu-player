@@ -1,6 +1,6 @@
-appId: com.aether.player
-productName: Aether Player
-copyright: Copyright © 2026 Aether Audio Lab
+appId: com.zhushanyu.player
+productName: 竹山雨
+copyright: Copyright © 2026 竹山雨
 
 directories:
   buildResources: build
@@ -16,6 +16,10 @@ files:
 extraResources:
   - from: build/tray.png
     to: tray.png
+  - from: build/tray@2x.png
+    to: tray@2x.png
+  - from: build/icon.png
+    to: icon.png
   - from: build/icon.ico
     to: icon.ico
 
@@ -24,6 +28,7 @@ electronDownload:
 
 win:
   icon: build/icon.ico
+  artifactName: "${productName}-Setup-${version}.${ext}"
   target:
     - target: nsis
       arch:
@@ -36,7 +41,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Aether Player
+  shortcutName: 竹山雨
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico
   installerHeaderIcon: build/icon.ico

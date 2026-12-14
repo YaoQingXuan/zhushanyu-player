@@ -7,6 +7,51 @@ const LRC_META_TAG_LINE_RE = /^\[[a-zA-Z]{2,8}\s*:[^\]]*\]$/
 const WORD_ANGLE_TAG_RE = /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?(?:,\d+)?>/g
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
+const KANA_OR_HANGUL_RE = /[\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/
+const LATIN_CHAR_RE = /[a-zA-Z\u00c0-\u024f]/g
+const HANZI_CHAR_RE = /[\u4e00-\u9fff]/g
+
+export type LyricScriptClass = 'CJK_FOREIGN' | 'LATIN' | 'ZH_ONLY' | 'NEUTRAL'
+
+/**
+ * Classifies a lyric line's script fingerprint:
+ * - CJK_FOREIGN: contains Japanese Kana or Korean Hangul
+ * - LATIN: >= 45% Latin letters and 0 Chinese Hanzi
+ * - ZH_ONLY: contains Chinese Hanzi (no Kana/Hangul, minimal Latin)
+ * - NEUTRAL: digits/punctuation/empty
+ */
+export function classifyLyricScript(rawText: string): LyricScriptClass {
+  const text = rawText.trim()
+  if (!text) return 'NEUTRAL'
+
+  if (KANA_OR_HANGUL_RE.test(text)) {
+    return 'CJK_FOREIGN'
+  }
+
+  const meaningful = text.replace(/[\s\d\p{P}\p{S}]/gu, '')
+  if (!meaningful) return 'NEUTRAL'
+
+  const hanziCount = meaningful.match(HANZI_CHAR_RE)?.length ?? 0
+  const latinCount = meaningful.match(LATIN_CHAR_RE)?.length ?? 0
+
+  if (hanziCount === 0 && latinCount / meaningful.length >= 0.45) {
+    return 'LATIN'
+  }
+
+  if (hanziCount > 0 && latinCount / meaningful.length < 0.45) {
+    return 'ZH_ONLY'
+  }
+
+  if (latinCount > 0 && hanziCount === 0) {
+    return 'LATIN'
+  }
+
+  return 'NEUTRAL'
+}
+
+function isForeignScript(cls: LyricScriptClass): boolean {
+  return cls === 'CJK_FOREIGN' || cls === 'LATIN'
+}
 
 /**
  * Unconditional Ad, Copyright, Publishing & Platform Promotion Filters:
@@ -129,7 +174,7 @@ function splitInlineBilingual(rawText: string): { text: string; translation?: st
   if (singleSlashMatch) {
     const left = singleSlashMatch[1].trim()
     const right = singleSlashMatch[2].trim()
-    if (left && right && left !== right && CJK_CHAR_RE.test(right)) {
+    if (left && right && left !== right && (CJK_CHAR_RE.test(right) || CJK_CHAR_RE.test(left))) {
       return { text: left, translation: right }
     }
   }
@@ -137,24 +182,20 @@ function splitInlineBilingual(rawText: string): { text: string; translation?: st
   return { text: trimmed }
 }
 
-/**
- * Parses synchronized & bilingual .lrc text and automatically strips opening/closing
- * ads, copyright declarations, and studio promotional clutter.
- */
-export function parseLrc(rawLrc: string): LyricLine[] {
+interface RawLrcEntry {
+  time: number
+  order: number
+  text: string
+  isEmptyMarker?: boolean
+  inlinePair?: [string, string]
+}
+
+function parseRawLrcEntries(rawLrc: string): RawLrcEntry[] {
   if (!rawLrc || !rawLrc.trim()) return []
 
   const normalizedLines = rawLrc.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
   let offsetSeconds = 0
-
-  interface RawEntry {
-    time: number
-    order: number
-    text: string
-    translation?: string
-  }
-
-  const rawEntries: RawEntry[] = []
+  const rawEntries: RawLrcEntry[] = []
   let orderCounter = 0
 
   for (const rawLine of normalizedLines) {
@@ -189,7 +230,18 @@ export function parseLrc(rawLrc: string): LyricLine[] {
       .replace(WORD_ANGLE_TAG_RE, '')
       .trim()
 
-    if (!contentRaw) continue
+    if (!contentRaw) {
+      for (const ts of timestamps) {
+        const adjusted = Math.max(0, Number((ts - offsetSeconds).toFixed(3)))
+        rawEntries.push({
+          time: adjusted,
+          order: orderCounter++,
+          text: '',
+          isEmptyMarker: true
+        })
+      }
+      continue
+    }
 
     const { text, translation } = splitInlineBilingual(contentRaw)
     if (!text) continue
@@ -200,41 +252,332 @@ export function parseLrc(rawLrc: string): LyricLine[] {
         time: adjusted,
         order: orderCounter++,
         text,
-        translation
+        ...(translation ? { inlinePair: [text, translation] } : {})
       })
     }
   }
-
-  if (rawEntries.length === 0) return []
 
   rawEntries.sort((a, b) => (a.time !== b.time ? a.time - b.time : a.order - b.order))
+  return rawEntries
+}
 
-  const merged: LyricLine[] = []
-  for (const entry of rawEntries) {
-    const prev = merged[merged.length - 1]
-    if (prev && Math.abs(entry.time - prev.time) <= 0.03) {
-      if (entry.text === prev.text) {
-        if (entry.translation && !prev.translation) {
-          prev.translation = entry.translation
-        }
-        continue
+/**
+ * Merges isolated primary (lrc) and translation (tlyric) tracks from online sources
+ * without ever concatenating their raw strings or letting orphan translations overwrite primary lines.
+ */
+export function mergeSeparateLrcTracks(primaryLrc: string, transLrc: string): LyricLine[] {
+  const primaryEntries = parseRawLrcEntries(primaryLrc)
+  if (primaryEntries.length === 0) return []
+
+  // Collapse duplicate timestamps inside the primary track itself
+  const primaryLines: LyricLine[] = []
+  for (const entry of primaryEntries) {
+    const prev = primaryLines[primaryLines.length - 1]
+    if (prev && Math.abs(entry.time - prev.time) <= 0.02 && entry.text === prev.text) {
+      continue
+    }
+    primaryLines.push({
+      time: entry.time,
+      text: entry.text
+    })
+  }
+
+  const cleanedPrimary = filterSyncedJunkLines(primaryLines)
+  const transEntries = parseRawLrcEntries(transLrc).filter(
+    (entry) => !isAdOrCopyrightJunkText(entry.text, { isHeadOrTailZone: true })
+  )
+
+  // Match each translation line to the closest unmatched primary line within <= 180ms
+  for (const trans of transEntries) {
+    let bestIdx = -1
+    let bestDiff = 0.181 // strict <= 180ms tolerance
+
+    for (let i = 0; i < cleanedPrimary.length; i++) {
+      const p = cleanedPrimary[i]
+      if (p.translation) continue
+      const diff = Math.abs(p.time - trans.time)
+      if (diff <= 0.18 && diff < bestDiff) {
+        bestDiff = diff
+        bestIdx = i
       }
+    }
 
-      if (!prev.translation) {
-        prev.translation = entry.text
-      } else if (!prev.translation.includes(entry.text)) {
-        prev.translation = `${prev.translation} / ${entry.text}`
+    if (bestIdx >= 0 && trans.text !== cleanedPrimary[bestIdx].text) {
+      cleanedPrimary[bestIdx].translation = trans.text
+    }
+    // Unmatched orphan translations are intentionally discarded
+  }
+
+  return cleanedPrimary
+}
+
+/**
+ * Parses synchronized & bilingual .lrc text with whole-song script fingerprinting,
+ * inverted-slot correction, 3-line (original + romaji + zh) resolution, and anti-misalignment guards.
+ */
+export function parseLrc(rawLrc: string): LyricLine[] {
+  if (!rawLrc || !rawLrc.trim()) return []
+
+  // Check for isolated dual-track envelope (e.g. NetEase lrc + tlyric)
+  const trimmedRaw = rawLrc.trim()
+  if (trimmedRaw.startsWith('{"__aetherDual":true')) {
+    try {
+      const envelope = JSON.parse(trimmedRaw) as {
+        __aetherDual?: boolean
+        lrc?: string
+        tlyric?: string
+      }
+      if (envelope.__aetherDual && typeof envelope.lrc === 'string') {
+        if (typeof envelope.tlyric === 'string' && envelope.tlyric.trim().length > 0) {
+          return mergeSeparateLrcTracks(envelope.lrc, envelope.tlyric)
+        }
+        return parseLrc(envelope.lrc)
+      }
+    } catch {
+      // fall through to standard parser
+    }
+  }
+
+  const rawEntries = parseRawLrcEntries(rawLrc)
+  if (rawEntries.length === 0) return []
+
+  // Group entries sharing the same timestamp (<= 20ms) into buckets
+  interface TimestampBucket {
+    time: number
+    slots: string[]
+    hadEmptyPrefix: boolean
+  }
+
+  const buckets: TimestampBucket[] = []
+  for (const entry of rawEntries) {
+    const prev = buckets[buckets.length - 1]
+    if (entry.isEmptyMarker) {
+      if (!prev || Math.abs(entry.time - prev.time) > 0.02) {
+        buckets.push({
+          time: entry.time,
+          slots: [],
+          hadEmptyPrefix: true
+        })
+      } else {
+        prev.hadEmptyPrefix = true
+      }
+      continue
+    }
+
+    const bucketSlots = entry.inlinePair ? [entry.inlinePair[0], entry.inlinePair[1]] : [entry.text]
+    if (prev && Math.abs(entry.time - prev.time) <= 0.02) {
+      for (const s of bucketSlots) {
+        if (!prev.slots.includes(s)) {
+          prev.slots.push(s)
+        }
       }
     } else {
-      merged.push({
+      buckets.push({
         time: entry.time,
-        text: entry.text,
-        ...(entry.translation ? { translation: entry.translation } : {})
+        slots: [...bucketSlots],
+        hadEmptyPrefix: false
       })
     }
   }
 
-  return filterSyncedJunkLines(merged)
+  // Drop buckets with no actual text and strip opening/closing ad-credit-only buckets before voting
+  const nonEmptyBuckets = buckets.filter((b) => b.slots.length > 0)
+  const cleanBuckets = nonEmptyBuckets.filter((b, idx) => {
+    const isHeadOrTailZone = idx < 16 || b.time < 32 || idx >= nonEmptyBuckets.length - 8
+    if (b.slots.length === 1 && isAdOrCopyrightJunkText(b.slots[0], { isHeadOrTailZone })) {
+      return false
+    }
+    return true
+  })
+
+  // Whole-song slot voting across 2-slot buckets to detect inverted / shifted bilingual files
+  let validForeignZhPairs = 0
+  let invertedPairs = 0
+
+  for (const bucket of cleanBuckets) {
+    if (bucket.slots.length === 2) {
+      const c0 = classifyLyricScript(bucket.slots[0])
+      const c1 = classifyLyricScript(bucket.slots[1])
+      if ((isForeignScript(c0) && c1 === 'ZH_ONLY') || (c0 === 'ZH_ONLY' && isForeignScript(c1))) {
+        validForeignZhPairs++
+        if (c0 === 'ZH_ONLY' && isForeignScript(c1)) {
+          invertedPairs++
+        }
+      }
+    }
+  }
+
+  const isInvertedSong = validForeignZhPairs >= 3 && invertedPairs / validForeignZhPairs > 0.55
+
+  // Detect Kugou/SYLT "previous-line-end-translation" (shifted-by-one) format:
+  // e.g. [43.39]"" + [43.39]Foreign_0 -> [48.63]ZH_0 + [48.63]Foreign_1
+  let startBreaks = 0
+  let endBreaks = 0
+  let emptyPrefixBreaks = 0
+  if (isInvertedSong) {
+    for (let i = 0; i < cleanBuckets.length; i++) {
+      const curr = cleanBuckets[i]
+      const next = cleanBuckets[i + 1]
+      if (curr.hadEmptyPrefix && curr.slots.length === 1 && isForeignScript(classifyLyricScript(curr.slots[0]))) {
+        emptyPrefixBreaks++
+      }
+      if (
+        next &&
+        curr.slots.length === 1 &&
+        isForeignScript(classifyLyricScript(curr.slots[0])) &&
+        next.slots.length === 2 &&
+        classifyLyricScript(next.slots[0]) === 'ZH_ONLY' &&
+        isForeignScript(classifyLyricScript(next.slots[1]))
+      ) {
+        startBreaks++
+      }
+      if (
+        next &&
+        curr.slots.length === 2 &&
+        classifyLyricScript(curr.slots[0]) === 'ZH_ONLY' &&
+        isForeignScript(classifyLyricScript(curr.slots[1])) &&
+        next.slots.length === 1 &&
+        classifyLyricScript(next.slots[0]) === 'ZH_ONLY'
+      ) {
+        endBreaks++
+      }
+    }
+  }
+
+  const isShiftedByOne =
+    isInvertedSong && (startBreaks >= 1 || endBreaks >= 1 || emptyPrefixBreaks >= 2)
+
+  const resolved: LyricLine[] = []
+  if (isShiftedByOne) {
+    for (let i = 0; i < cleanBuckets.length; i++) {
+      const bucket = cleanBuckets[i]
+      if (bucket.slots.length === 1) {
+        const s0 = bucket.slots[0]
+        const cls0 = classifyLyricScript(s0)
+        // Trailing 1-slot ZH translation belongs to the previous foreign line
+        if (
+          cls0 === 'ZH_ONLY' &&
+          resolved.length > 0 &&
+          !resolved[resolved.length - 1].translation &&
+          isForeignScript(classifyLyricScript(resolved[resolved.length - 1].text))
+        ) {
+          resolved[resolved.length - 1].translation = s0
+        } else {
+          resolved.push({ time: bucket.time, text: s0 })
+        }
+      } else if (bucket.slots.length === 2) {
+        const [s0, s1] = bucket.slots
+        const c0 = classifyLyricScript(s0)
+        const c1 = classifyLyricScript(s1)
+        if (c0 === 'ZH_ONLY' && isForeignScript(c1)) {
+          // s0 is the previous line's translation placed at the start of this timestamp
+          if (resolved.length > 0 && !resolved[resolved.length - 1].translation) {
+            resolved[resolved.length - 1].translation = s0
+          }
+          resolved.push({ time: bucket.time, text: s1 })
+        } else {
+          resolved.push({ time: bucket.time, text: s0, translation: s1 })
+        }
+      } else {
+        resolved.push({ time: bucket.time, text: bucket.slots[0], translation: bucket.slots[1] })
+      }
+    }
+  } else {
+    for (const bucket of cleanBuckets) {
+      if (bucket.slots.length === 1) {
+        resolved.push({
+          time: bucket.time,
+          text: bucket.slots[0]
+        })
+      } else if (bucket.slots.length === 2) {
+        const [s0, s1] = bucket.slots
+        if (isInvertedSong) {
+          resolved.push({
+            time: bucket.time,
+            text: s1,
+            translation: s0
+          })
+        } else {
+          resolved.push({
+            time: bucket.time,
+            text: s0,
+            translation: s1
+          })
+        }
+      } else {
+        // 3+ lines at same timestamp (e.g. Japanese original + Romaji + Chinese translation)
+        const classified = bucket.slots.map((s) => ({ text: s, cls: classifyLyricScript(s) }))
+        const primaryItem =
+          classified.find((c) => c.cls === 'CJK_FOREIGN') ??
+          classified.find((c) => c.cls === 'LATIN') ??
+          classified[0]
+
+        const zhItem = classified.find((c) => c !== primaryItem && c.cls === 'ZH_ONLY')
+        const romajiItem =
+          primaryItem.cls === 'CJK_FOREIGN'
+            ? classified.find((c) => c !== primaryItem && c !== zhItem && c.cls === 'LATIN')
+            : undefined
+
+        const fallbackTrans =
+          zhItem ?? classified.find((c) => c !== primaryItem && c !== romajiItem)
+
+        resolved.push({
+          time: bucket.time,
+          text: primaryItem.text,
+          ...(fallbackTrans ? { translation: fallbackTrans.text } : {}),
+          ...(romajiItem ? { romaji: romajiItem.text } : {})
+        })
+      }
+    }
+  }
+
+  // Strict 10ms-120ms adjacent backward-snap guard (only if the file systematically puts ZH 10-120ms AFTER foreign line)
+  let patternSnapCount = 0
+  for (let i = 0; i < resolved.length - 1; i++) {
+    const curr = resolved[i]
+    const next = resolved[i + 1]
+    const dt = next.time - curr.time
+    if (
+      dt >= 0.01 &&
+      dt <= 0.12 &&
+      !curr.translation &&
+      !next.translation &&
+      isForeignScript(classifyLyricScript(curr.text)) &&
+      classifyLyricScript(next.text) === 'ZH_ONLY'
+    ) {
+      patternSnapCount++
+    }
+  }
+
+  let finalLines = resolved
+  if (patternSnapCount >= 2) {
+    const snapped: LyricLine[] = []
+    for (let i = 0; i < resolved.length; i++) {
+      const curr = resolved[i]
+      const next = resolved[i + 1]
+      const dt = next ? next.time - curr.time : 999
+      if (
+        next &&
+        dt >= 0.01 &&
+        dt <= 0.12 &&
+        !curr.translation &&
+        !next.translation &&
+        isForeignScript(classifyLyricScript(curr.text)) &&
+        classifyLyricScript(next.text) === 'ZH_ONLY'
+      ) {
+        snapped.push({
+          ...curr,
+          translation: next.text
+        })
+        i++ // consume next as translation of curr; never snap ZH forward to next foreign line
+      } else {
+        snapped.push(curr)
+      }
+    }
+    finalLines = snapped
+  }
+
+  return filterSyncedJunkLines(finalLines)
 }
 
 /**

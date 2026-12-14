@@ -11,7 +11,8 @@ import type {
   SaveLyricCardPayload,
   ScanProgressPayload,
   TrayPlaybackSyncPayload,
-  UpdateLyricsOffsetPayload
+  UpdateLyricsOffsetPayload,
+  UpdateLyricsSwapPayload
 } from '../shared/types'
 
 const aetherAPI: AetherAPI = {
@@ -141,6 +142,8 @@ const aetherAPI: AetherAPI = {
       ipcRenderer.invoke('library:bindDroppedLrcBytes', payload),
     updateLyricsOffset: (payload: UpdateLyricsOffsetPayload) =>
       ipcRenderer.invoke('library:updateLyricsOffset', payload),
+    updateLyricsSwapBilingual: (payload: UpdateLyricsSwapPayload) =>
+      ipcRenderer.invoke('library:updateLyricsSwapBilingual', payload),
     saveLyricCardPng: (payload: SaveLyricCardPayload) =>
       ipcRenderer.invoke('library:saveLyricCardPng', payload),
     onScanProgress: (callback: (progress: ScanProgressPayload) => void) => {

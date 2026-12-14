@@ -12,6 +12,8 @@ export type PlayMode = 'sequence' | 'loop' | 'shuffle'
 
 export type LyricsStatus = 'idle' | 'loading' | 'synced' | 'plain' | 'empty'
 
+export type LyricsDisplayMode = 'bilingual' | 'original-only'
+
 export type LyricsHitSource =
   | 'cache'
   | 'manual-bind'
@@ -49,12 +51,25 @@ export type WaveColorPreset =
   | 'cover-morandi'
 
 /**
- * Mode B Kinetic Typography Styles:
- * - 'kinetic-ripple':   流派一：涟漪逐字 (Default — Centered crisp sans-serif + 22ms wave stagger)
- * - 'editorial-cinema': 流派二：电影诗行 (Serif + asymmetric diagonal breathing layout)
- * - 'depth-horizon':    流派三：时空纵深 (Prev/Next horizon anchors around active center line)
+ * Mode B Kinetic Typography Styles (8 curated visual styles + 'auto'):
+ * - 'kinetic-ripple':   流派一：涟漪逐字
+ * - 'editorial-cinema': 流派二：电影诗行
+ * - 'depth-horizon':    流派三：时空纵深
+ * - 'vertical-poetic':  流派四：东方竖排
+ * - 'swiss-editorial':  流派五：瑞士海报
+ * - 'phantom-echo':     流派六：巨字水印
+ * - 'canvas-drift':     流派七：留白漫游
+ * - 'kinetic-focal':    流派八：焦点重音
  */
-export type WaveLyricStyle = 'kinetic-ripple' | 'editorial-cinema' | 'depth-horizon'
+export type WaveLyricStyle =
+  | 'kinetic-ripple'
+  | 'editorial-cinema'
+  | 'depth-horizon'
+  | 'vertical-poetic'
+  | 'swiss-editorial'
+  | 'phantom-echo'
+  | 'canvas-drift'
+  | 'kinetic-focal'
 export type WaveLyricStyleMode = 'auto' | WaveLyricStyle
 
 export type ExternalPlayerCommand = 'toggle-play' | 'prev' | 'next'
@@ -115,10 +130,12 @@ export interface CompanionPlaybackSnapshot {
 export interface LyricLine {
   /** Timestamp in seconds */
   time: number
-  /** Primary lyric text */
+  /** Primary lyric text (original language) */
   text: string
-  /** Optional bilingual translation line (same-line or same-timestamp) */
+  /** Optional bilingual translation line */
   translation?: string
+  /** Optional romanization / romaji line (hidden by default) */
+  romaji?: string
 }
 
 export interface LyricBookmark {
@@ -196,6 +213,8 @@ export interface ResolvedLyricsPayload {
   rawLyrics: string | null
   offsetSeconds: number
   manualInstrumental: boolean
+  /** Per-track persisted swap preference between primary text and translation */
+  swapBilingual: boolean
   cleanedTitle: string
   cleanedArtist: string
 }
@@ -238,6 +257,14 @@ export interface UpdateLyricsOffsetPayload {
   offsetSeconds: number
 }
 
+export interface UpdateLyricsSwapPayload {
+  trackId: string
+  filePath: string
+  title: string
+  artist: string
+  swapBilingual: boolean
+}
+
 export interface ScanFolderResult {
   canceled: boolean
   folderPath: string | null
@@ -276,6 +303,8 @@ export interface PersistedAppConfig {
   desktopLyricsFontSize: number
   /** Desktop Lyrics single-line vs dual-line (bilingual) toggle */
   desktopLyricsBilingual: boolean
+  /** Global lyrics language display mode: 'bilingual' (default) | 'original-only' */
+  lyricsDisplayMode: LyricsDisplayMode
 }
 
 export interface AetherAPI {
@@ -350,6 +379,7 @@ export interface AetherAPI {
       bytes: Uint8Array
     }) => Promise<ResolvedLyricsPayload | null>
     updateLyricsOffset: (payload: UpdateLyricsOffsetPayload) => Promise<number>
+    updateLyricsSwapBilingual: (payload: UpdateLyricsSwapPayload) => Promise<boolean>
     saveLyricCardPng: (payload: SaveLyricCardPayload) => Promise<SaveLyricCardResult>
     onScanProgress: (callback: (progress: ScanProgressPayload) => void) => () => void
   }

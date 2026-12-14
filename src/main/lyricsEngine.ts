@@ -8,14 +8,16 @@ import type {
   ManualLyricsSearchQuery,
   ResolvedLyricsPayload,
   ResolveLyricsRequest,
-  UpdateLyricsOffsetPayload
+  UpdateLyricsOffsetPayload,
+  UpdateLyricsSwapPayload
 } from '../shared/types'
 
 const USER_AGENT = 'AetherPlayer/1.0'
 const REQUEST_TIMEOUT_MS = 6000
+const LYRICS_CACHE_VERSION = 2
 
 interface LyricsCacheFile {
-  version: 1
+  version: 2
   trackId: string
   filePath: string
   title: string
@@ -23,6 +25,7 @@ interface LyricsCacheFile {
   rawLyrics: string | null
   offsetSeconds: number
   manualInstrumental: boolean
+  swapBilingual: boolean
   originSource: LyricsHitSource
   updatedAt: number
 }
@@ -170,8 +173,10 @@ async function readLyricsCache(trackId: string): Promise<LyricsCacheFile | null>
     const raw = await fs.promises.readFile(getCacheFilePath(trackId), 'utf-8')
     const parsed = JSON.parse(raw) as Partial<LyricsCacheFile>
     if (!parsed || typeof parsed !== 'object') return null
+    // Upgrade cache to v2: automatically ignore legacy v1 caches that may have inverted/misaligned lyrics
+    if (parsed.version !== LYRICS_CACHE_VERSION) return null
     return {
-      version: 1,
+      version: LYRICS_CACHE_VERSION,
       trackId,
       filePath: typeof parsed.filePath === 'string' ? parsed.filePath : '',
       title: typeof parsed.title === 'string' ? parsed.title : '',
@@ -182,6 +187,7 @@ async function readLyricsCache(trackId: string): Promise<LyricsCacheFile | null>
           ? Number(parsed.offsetSeconds.toFixed(2))
           : 0,
       manualInstrumental: Boolean(parsed.manualInstrumental),
+      swapBilingual: Boolean(parsed.swapBilingual),
       originSource: (parsed.originSource as LyricsHitSource) || 'cache',
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now()
     }
@@ -208,7 +214,18 @@ function hasLrcTimestamps(text: string): boolean {
 }
 
 function extractPreviewSnippet(raw: string): string {
-  const lines = raw
+  let sourceText = raw
+  if (raw.trim().startsWith('{"__aetherDual":true')) {
+    try {
+      const parsed = JSON.parse(raw) as { __aetherDual?: boolean; lrc?: string }
+      if (parsed.__aetherDual && typeof parsed.lrc === 'string') {
+        sourceText = parsed.lrc
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const lines = sourceText
     .replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, '')
     .replace(/<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, '')
     .split(/\r?\n/)
@@ -407,15 +424,19 @@ async function fetchNeteaseLyricById(
     .join('\n')
     .trim()
 
-  const combined =
-    cleanedTrans && hasLrcTimestamps(cleanedPrimary) && hasLrcTimestamps(cleanedTrans)
-      ? `${cleanedPrimary}\n${cleanedTrans}`
+  const hasSyncedPrimary = hasLrcTimestamps(cleanedPrimary)
+  const hasSyncedTrans = Boolean(cleanedTrans && hasLrcTimestamps(cleanedTrans))
+
+  // Strictly isolate primary (lrc) and translation (tlyric) tracks instead of concatenating raw strings
+  const rawPayload =
+    hasSyncedPrimary && hasSyncedTrans
+      ? JSON.stringify({ __aetherDual: true, lrc: cleanedPrimary, tlyric: cleanedTrans })
       : cleanedPrimary
 
   return {
-    raw: combined,
-    synced: hasLrcTimestamps(cleanedPrimary),
-    hasTranslation: Boolean(cleanedTrans && hasLrcTimestamps(cleanedTrans))
+    raw: rawPayload,
+    synced: hasSyncedPrimary,
+    hasTranslation: hasSyncedTrans
   }
 }
 
@@ -515,6 +536,7 @@ export async function resolveTrackLyrics4Tier(
   // Tier 1: Check persistent local cache / manual binding / manual instrumental flag
   const existingCache = await readLyricsCache(req.trackId)
   const savedOffset = existingCache?.offsetSeconds ?? 0
+  const savedSwap = existingCache?.swapBilingual ?? false
 
   if (existingCache?.manualInstrumental) {
     console.log(`[Lyrics] Hit: manual-instrumental | ${logTag}`)
@@ -524,6 +546,7 @@ export async function resolveTrackLyrics4Tier(
       rawLyrics: null,
       offsetSeconds: savedOffset,
       manualInstrumental: true,
+      swapBilingual: savedSwap,
       cleanedTitle,
       cleanedArtist
     }
@@ -537,6 +560,7 @@ export async function resolveTrackLyrics4Tier(
       rawLyrics: existingCache.rawLyrics,
       offsetSeconds: savedOffset,
       manualInstrumental: false,
+      swapBilingual: savedSwap,
       cleanedTitle,
       cleanedArtist
     }
@@ -548,7 +572,7 @@ export async function resolveTrackLyrics4Tier(
   ): Promise<ResolvedLyricsPayload> => {
     console.log(`[Lyrics] Hit: ${hitSource} | ${logTag}`)
     await writeLyricsCache({
-      version: 1,
+      version: LYRICS_CACHE_VERSION,
       trackId: req.trackId,
       filePath: req.filePath,
       title: req.title,
@@ -556,6 +580,7 @@ export async function resolveTrackLyrics4Tier(
       rawLyrics,
       offsetSeconds: savedOffset,
       manualInstrumental: false,
+      swapBilingual: savedSwap,
       originSource: hitSource,
       updatedAt: Date.now()
     })
@@ -565,6 +590,7 @@ export async function resolveTrackLyrics4Tier(
       rawLyrics,
       offsetSeconds: savedOffset,
       manualInstrumental: false,
+      swapBilingual: savedSwap,
       cleanedTitle,
       cleanedArtist
     }
@@ -662,6 +688,7 @@ export async function resolveTrackLyrics4Tier(
     rawLyrics: null,
     offsetSeconds: savedOffset,
     manualInstrumental: false,
+    swapBilingual: savedSwap,
     cleanedTitle,
     cleanedArtist
   }
@@ -711,7 +738,7 @@ export async function saveManualLyricsOverride(
       : existing?.offsetSeconds ?? 0
 
   const record: LyricsCacheFile = {
-    version: 1,
+    version: LYRICS_CACHE_VERSION,
     trackId: payload.trackId,
     filePath: payload.filePath,
     title: payload.title,
@@ -719,6 +746,7 @@ export async function saveManualLyricsOverride(
     rawLyrics: payload.manualInstrumental ? null : payload.rawLyrics?.trim() || null,
     offsetSeconds,
     manualInstrumental: payload.manualInstrumental,
+    swapBilingual: false,
     originSource: payload.source,
     updatedAt: Date.now()
   }
@@ -733,6 +761,7 @@ export async function saveManualLyricsOverride(
     rawLyrics: record.rawLyrics,
     offsetSeconds,
     manualInstrumental: record.manualInstrumental,
+    swapBilingual: record.swapBilingual,
     cleanedTitle: cleaned.title,
     cleanedArtist: cleaned.artist
   }
@@ -748,7 +777,7 @@ export async function saveTrackLyricsOffset(
   const clampedOffset = Math.max(-60, Math.min(60, Number(payload.offsetSeconds.toFixed(2))))
 
   const record: LyricsCacheFile = {
-    version: 1,
+    version: LYRICS_CACHE_VERSION,
     trackId: payload.trackId,
     filePath: payload.filePath,
     title: existing?.title || payload.title,
@@ -756,10 +785,37 @@ export async function saveTrackLyricsOffset(
     rawLyrics: existing?.rawLyrics ?? null,
     offsetSeconds: clampedOffset,
     manualInstrumental: existing?.manualInstrumental ?? false,
+    swapBilingual: existing?.swapBilingual ?? false,
     originSource: existing?.originSource ?? 'none',
     updatedAt: Date.now()
   }
 
   await writeLyricsCache(record)
   return clampedOffset
+}
+
+/**
+ * Persists per-track manual primary/translation swap preference into v2 cache.
+ */
+export async function saveTrackLyricsSwapBilingual(
+  payload: UpdateLyricsSwapPayload
+): Promise<boolean> {
+  const existing = await readLyricsCache(payload.trackId)
+
+  const record: LyricsCacheFile = {
+    version: LYRICS_CACHE_VERSION,
+    trackId: payload.trackId,
+    filePath: payload.filePath,
+    title: existing?.title || payload.title,
+    artist: existing?.artist || payload.artist,
+    rawLyrics: existing?.rawLyrics ?? null,
+    offsetSeconds: existing?.offsetSeconds ?? 0,
+    manualInstrumental: existing?.manualInstrumental ?? false,
+    swapBilingual: Boolean(payload.swapBilingual),
+    originSource: existing?.originSource ?? 'none',
+    updatedAt: Date.now()
+  }
+
+  await writeLyricsCache(record)
+  return record.swapBilingual
 }

@@ -23,19 +23,26 @@ interface TitleBarProps {
   isImmersive: boolean
   companionWindows: CompanionWindowsState
   palette: FluidPalette
+  onToggleStylePicker?: () => void
 }
 
 const WAVE_STYLE_LABELS: Record<WaveLyricStyleMode, string> = {
   auto: '自动智能',
   'kinetic-ripple': '涟漪逐字',
   'editorial-cinema': '电影诗行',
-  'depth-horizon': '时空纵深'
+  'depth-horizon': '时空纵深',
+  'vertical-poetic': '东方竖排',
+  'swiss-editorial': '瑞士海报',
+  'phantom-echo': '巨字水印',
+  'canvas-drift': '留白漫游',
+  'kinetic-focal': '焦点重音'
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
   isImmersive,
   companionWindows,
-  palette
+  palette,
+  onToggleStylePicker
 }) => {
   const [isMaximized, setIsMaximized] = useState(false)
 
@@ -76,11 +83,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         className={`app-no-drag flex items-center gap-2 transition-all ${chromeVisibilityClass}`}
       >
         <span
-          className={`mr-2 select-none text-[11px] font-medium tracking-[0.26em] ${
-            isWave ? 'text-white/75' : 'text-white/40'
+          data-testid="brand-mark"
+          className={`mr-2 select-none text-[13px] font-light tracking-[0.32em] ${
+            isWave ? 'text-white/85' : 'text-white/55'
           }`}
         >
-          AETHER
+          竹山雨
         </span>
 
         <button
@@ -187,9 +195,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             data-testid="wave-lyric-style-toggle"
-            onClick={() => cycleWaveLyricStyle()}
+            onClick={() => {
+              if (onToggleStylePicker) {
+                onToggleStylePicker()
+              } else {
+                cycleWaveLyricStyle()
+              }
+            }}
             className={`group flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-xl transition ${pillSurfaceClass}`}
-            title="切换歌词排版流派：自动智能 / 涟漪逐字 / 电影诗行 / 时空纵深 (快捷键 T)"
+            title="切换歌词排版流派 (快捷键 T)"
           >
             <TypeIcon className="h-3.5 w-3.5 text-white/80 group-hover:text-white" />
             <span>{WAVE_STYLE_LABELS[waveLyricStyleMode]}</span>

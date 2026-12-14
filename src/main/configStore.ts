@@ -4,6 +4,7 @@ import { app } from 'electron'
 import type {
   AmbianceMode,
   LyricBookmark,
+  LyricsDisplayMode,
   PersistedAppConfig,
   StageMode,
   WaveColorPreset,
@@ -30,7 +31,8 @@ const DEFAULT_CONFIG: PersistedAppConfig = {
   desktopLyricsOpen: false,
   desktopLyricsLocked: false,
   desktopLyricsFontSize: 30,
-  desktopLyricsBilingual: true
+  desktopLyricsBilingual: true,
+  lyricsDisplayMode: 'bilingual'
 }
 
 let cachedConfig: PersistedAppConfig | null = null
@@ -38,6 +40,77 @@ let writeChain: Promise<void> = Promise.resolve()
 
 function getConfigFilePath(): string {
   return path.join(app.getPath('userData'), 'aether-player-config.json')
+}
+
+let legacyMigrationChecked = false
+
+/**
+ * Losslessly migrates legacy Aether Player config, playlist, lyric bookmarks,
+ * and lyrics-cache from previous userData directories (`aether-player`, `Aether Player`)
+ * when the current 竹山雨 userData directory has no config or empty playlist yet.
+ */
+export async function migrateLegacyUserDataIfNeeded(): Promise<void> {
+  if (legacyMigrationChecked) return
+  legacyMigrationChecked = true
+
+  try {
+    const currentUserData = app.getPath('userData')
+    const appDataRoot = path.dirname(currentUserData)
+    const currentConfigPath = getConfigFilePath()
+
+    let currentHasPlaylist = false
+    if (fs.existsSync(currentConfigPath)) {
+      try {
+        const rawCurr = await fs.promises.readFile(currentConfigPath, 'utf-8')
+        const parsedCurr = JSON.parse(rawCurr) as Partial<PersistedAppConfig>
+        if (
+          (Array.isArray(parsedCurr.playlist) && parsedCurr.playlist.length > 0) ||
+          (Array.isArray(parsedCurr.folders) && parsedCurr.folders.length > 0)
+        ) {
+          currentHasPlaylist = true
+        }
+      } catch {
+        // treat unreadable config as empty
+      }
+    }
+
+    const legacyDirNames = ['aether-player', 'Aether Player']
+    for (const dirName of legacyDirNames) {
+      const legacyDir = path.join(appDataRoot, dirName)
+      if (path.resolve(legacyDir) === path.resolve(currentUserData)) continue
+      if (!fs.existsSync(legacyDir)) continue
+
+      const legacyConfigPath = path.join(legacyDir, 'aether-player-config.json')
+      if (!currentHasPlaylist && fs.existsSync(legacyConfigPath)) {
+        await fs.promises.mkdir(currentUserData, { recursive: true })
+        await fs.promises.copyFile(legacyConfigPath, currentConfigPath)
+        currentHasPlaylist = true
+        console.log(`[Migration] Migrated config & playlist from ${legacyDir} -> ${currentUserData}`)
+      }
+
+      const legacyCacheDir = path.join(legacyDir, 'lyrics-cache')
+      const currentCacheDir = path.join(currentUserData, 'lyrics-cache')
+      if (fs.existsSync(legacyCacheDir)) {
+        await fs.promises.mkdir(currentCacheDir, { recursive: true })
+        const files = await fs.promises.readdir(legacyCacheDir)
+        let copiedCount = 0
+        for (const file of files) {
+          if (!file.endsWith('.json')) continue
+          const srcFile = path.join(legacyCacheDir, file)
+          const dstFile = path.join(currentCacheDir, file)
+          if (!fs.existsSync(dstFile)) {
+            await fs.promises.copyFile(srcFile, dstFile)
+            copiedCount++
+          }
+        }
+        if (copiedCount > 0) {
+          console.log(`[Migration] Migrated ${copiedCount} lyrics-cache files from ${legacyDir}`)
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Migration] Legacy userData migration skipped due to error:', err)
+  }
 }
 
 function sanitizeAmbianceMode(val: unknown): AmbianceMode {
@@ -72,7 +145,12 @@ function sanitizeWaveLyricStyle(val: unknown): WaveLyricStyleMode {
     val === 'auto' ||
     val === 'kinetic-ripple' ||
     val === 'editorial-cinema' ||
-    val === 'depth-horizon'
+    val === 'depth-horizon' ||
+    val === 'vertical-poetic' ||
+    val === 'swiss-editorial' ||
+    val === 'phantom-echo' ||
+    val === 'canvas-drift' ||
+    val === 'kinetic-focal'
   ) {
     return val
   }
@@ -137,6 +215,8 @@ export async function loadAppConfig(): Promise<PersistedAppConfig> {
     return cachedConfig
   }
 
+  await migrateLegacyUserDataIfNeeded()
+
   const configPath = getConfigFilePath()
   try {
     const raw = await fs.promises.readFile(configPath, 'utf-8')
@@ -191,7 +271,9 @@ export async function loadAppConfig(): Promise<PersistedAppConfig> {
       desktopLyricsLocked: Boolean(parsed.desktopLyricsLocked),
       desktopLyricsFontSize: sanitizeDesktopLyricsFontSize(parsed.desktopLyricsFontSize),
       desktopLyricsBilingual:
-        typeof parsed.desktopLyricsBilingual === 'boolean' ? parsed.desktopLyricsBilingual : true
+        typeof parsed.desktopLyricsBilingual === 'boolean' ? parsed.desktopLyricsBilingual : true,
+      lyricsDisplayMode:
+        parsed.lyricsDisplayMode === 'original-only' ? 'original-only' : 'bilingual'
     }
 
     return cachedConfig

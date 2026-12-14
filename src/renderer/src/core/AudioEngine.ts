@@ -22,6 +22,12 @@ export interface AudioBandEnergies {
   treble: number
 }
 
+export interface AdaptiveBeatEvent {
+  kind: 'kick' | 'mid' | 'ambient'
+  side: 'left' | 'right' | 'both'
+  intensity: number
+}
+
 export type AudioEngineEvents = {
   onStateChange?: (snapshot: AudioEngineSnapshot) => void
   onTimeUpdate?: (currentTime: number, duration: number) => void
@@ -54,8 +60,13 @@ class AudioEngine {
   private audioContext: AudioContext | null = null
   private sourceNode: MediaElementAudioSourceNode | null = null
   private analyserNode: AnalyserNode | null = null
+  private channelSplitter: ChannelSplitterNode | null = null
+  private leftAnalyser: AnalyserNode | null = null
+  private rightAnalyser: AnalyserNode | null = null
   private gainNode: GainNode | null = null
   private frequencyBuffer: Uint8Array<ArrayBuffer> | null = null
+  private leftTimeBuffer: Uint8Array<ArrayBuffer> | null = null
+  private rightTimeBuffer: Uint8Array<ArrayBuffer> | null = null
 
   private listeners = new Set<AudioEngineEvents>()
   private rafId: number | null = null
@@ -69,6 +80,13 @@ class AudioEngine {
   // Smoothed 3-band EMA state & reusable output object (zero per-frame GC)
   private smoothedBands: AudioBandEnergies = { bass: 0, mid: 0, treble: 0 }
   private lastBandSampleTime = 0
+
+  // Adaptive ~0.75s (45-frame) rolling onset & stereo alternation state
+  private avgLow = 0.06
+  private avgMid = 0.05
+  private lastBeatSampleTime = 0
+  private lastBeatTriggerTime = 0
+  private nextAltSide: 'left' | 'right' = 'left'
 
   constructor() {
     ;(window as unknown as { __AETHER_AUDIO_ENGINE_CREATED__?: boolean }).__AETHER_AUDIO_ENGINE_CREATED__ =
@@ -127,6 +145,7 @@ class AudioEngine {
       this.analyserNode = analyser
       this.gainNode = gain
       this.frequencyBuffer = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount))
+      this.attachStereoSplitters()
     }
 
     if (this.audioContext.state === 'suspended') {
@@ -134,8 +153,29 @@ class AudioEngine {
     }
   }
 
+  private attachStereoSplitters(): void {
+    if (!this.audioContext || !this.sourceNode || this.channelSplitter) return
+    const splitter = this.audioContext.createChannelSplitter(2)
+    const left = this.audioContext.createAnalyser()
+    const right = this.audioContext.createAnalyser()
+    left.fftSize = 256
+    right.fftSize = 256
+    left.smoothingTimeConstant = 0.3
+    right.smoothingTimeConstant = 0.3
+
+    this.sourceNode.connect(splitter)
+    splitter.connect(left, 0)
+    splitter.connect(right, 1)
+
+    this.channelSplitter = splitter
+    this.leftAnalyser = left
+    this.rightAnalyser = right
+    this.leftTimeBuffer = new Uint8Array(new ArrayBuffer(left.fftSize))
+    this.rightTimeBuffer = new Uint8Array(new ArrayBuffer(right.fftSize))
+  }
+
   /**
-   * Ensures existing HMR-preserved AudioEngine upgrades to fftSize = 1024 seamlessly.
+   * Ensures existing HMR-preserved AudioEngine upgrades to fftSize = 1024 + stereo splitters seamlessly.
    */
   public syncAnalyserConfiguration(): void {
     if (this.analyserNode && this.analyserNode.fftSize !== 1024) {
@@ -143,6 +183,7 @@ class AudioEngine {
       this.analyserNode.smoothingTimeConstant = 0.25
       this.frequencyBuffer = new Uint8Array(new ArrayBuffer(this.analyserNode.frequencyBinCount))
     }
+    this.attachStereoSplitters()
   }
 
   private bindAudioElementEvents(): void {
@@ -481,6 +522,120 @@ class AudioEngine {
     this.smoothedBands.mid = 0
     this.smoothedBands.treble = 0
     this.lastBandSampleTime = 0
+    this.avgLow = 0.06
+    this.avgMid = 0.05
+    this.lastBeatSampleTime = 0
+    this.lastBeatTriggerTime = 0
+  }
+
+  private computeTimeDomainRms(buf: Uint8Array<ArrayBuffer>): number {
+    let sumSq = 0
+    for (let i = 0; i < buf.length; i++) {
+      const centered = (buf[i] - 128) / 128
+      sumSq += centered * centered
+    }
+    return Math.sqrt(sumSq / buf.length)
+  }
+
+  /**
+   * Adaptive Energy Onset + Stereo Channel Sensing for Dual-Side Morandi Wave Triggers:
+   * - Maintains a ~0.75s rolling average of low (20-160Hz) and low-mid (160-600Hz) energies.
+   * - Emits 'kick' (both sides), 'mid' (left/right/alternating stereo), or 2.6s 'ambient' fallback.
+   */
+  public sampleAdaptiveBeat(
+    now = performance.now(),
+    cooldownMs = 480
+  ): AdaptiveBeatEvent | null {
+    const isAudible =
+      !this.audio.paused &&
+      !this.audio.ended &&
+      !this._muted &&
+      this._volume > 0.001 &&
+      Boolean(this.analyserNode && this.frequencyBuffer && this.audioContext)
+
+    if (!isAudible || !this.analyserNode || !this.frequencyBuffer || !this.audioContext) {
+      this.lastBeatSampleTime = now
+      return null
+    }
+
+    if (this.lastBeatTriggerTime === 0) {
+      this.lastBeatTriggerTime = now - Math.round(cooldownMs * 0.5)
+    }
+
+    const dtSec =
+      this.lastBeatSampleTime > 0
+        ? Math.min(0.1, Math.max(0.004, (now - this.lastBeatSampleTime) / 1000))
+        : 1 / 60
+    this.lastBeatSampleTime = now
+
+    this.analyserNode.getByteFrequencyData(this.frequencyBuffer)
+    const sampleRate = this.audioContext.sampleRate || 48000
+    const binHz = sampleRate / this.analyserNode.fftSize
+
+    const instantLow = this.computeBandRms(this.frequencyBuffer, 20, 160, binHz)
+    const instantMid = this.computeBandRms(this.frequencyBuffer, 160, 600, binHz)
+
+    // ~0.75s rolling average window (tau = 0.38s -> 86% adaptation in 0.75s)
+    const rollingAlpha = 1 - Math.exp(-dtSec / 0.38)
+    const prevAvgLow = this.avgLow
+    const prevAvgMid = this.avgMid
+    this.avgLow = Math.max(0.02, this.avgLow + (instantLow - this.avgLow) * rollingAlpha)
+    this.avgMid = Math.max(0.02, this.avgMid + (instantMid - this.avgMid) * rollingAlpha)
+
+    const sinceLastTrigger = now - this.lastBeatTriggerTime
+
+    // 1. Strong Low-Frequency Kick / Downbeat -> both left & right symmetric wave bands
+    if (
+      sinceLastTrigger >= cooldownMs &&
+      instantLow > prevAvgLow * 1.32 &&
+      instantLow > 0.085
+    ) {
+      this.lastBeatTriggerTime = now
+      const excess = instantLow / Math.max(0.04, prevAvgLow) - 1.0
+      const intensity = Math.min(1.0, Math.max(0.45, 0.45 + excess * 0.72))
+      return { kind: 'kick', side: 'both', intensity }
+    }
+
+    // 2. Mid-Frequency Snare / Phrase / Syncopation -> stereo-biased or alternating single side
+    if (
+      sinceLastTrigger >= cooldownMs &&
+      instantMid > prevAvgMid * 1.3 &&
+      instantMid > 0.075
+    ) {
+      this.lastBeatTriggerTime = now
+      let side: 'left' | 'right' = this.nextAltSide
+      if (this.leftAnalyser && this.rightAnalyser && this.leftTimeBuffer && this.rightTimeBuffer) {
+        this.leftAnalyser.getByteTimeDomainData(this.leftTimeBuffer)
+        this.rightAnalyser.getByteTimeDomainData(this.rightTimeBuffer)
+        const leftRms = this.computeTimeDomainRms(this.leftTimeBuffer)
+        const rightRms = this.computeTimeDomainRms(this.rightTimeBuffer)
+        const isMono = rightRms < 0.002 && leftRms > 0.015
+        if (!isMono) {
+          const bias = (leftRms - rightRms) / (leftRms + rightRms + 1e-4)
+          if (bias > 0.065) side = 'left'
+          else if (bias < -0.065) side = 'right'
+          else this.nextAltSide = this.nextAltSide === 'left' ? 'right' : 'left'
+        } else {
+          this.nextAltSide = this.nextAltSide === 'left' ? 'right' : 'left'
+        }
+      } else {
+        this.nextAltSide = this.nextAltSide === 'left' ? 'right' : 'left'
+      }
+
+      const excess = instantMid / Math.max(0.04, prevAvgMid) - 1.0
+      const intensity = Math.min(0.95, Math.max(0.45, 0.45 + excess * 0.64))
+      return { kind: 'mid', side, intensity }
+    }
+
+    // 3. Lyrical Slow Song / Drumless Instrumental Fallback (2.6s breathing wave)
+    if (sinceLastTrigger >= 2600) {
+      this.lastBeatTriggerTime = now
+      const side = this.nextAltSide
+      this.nextAltSide = side === 'left' ? 'right' : 'left'
+      return { kind: 'ambient', side, intensity: 0.35 }
+    }
+
+    return null
   }
 
   public getAnalyserFftSize(): number | null {

@@ -1,8 +1,8 @@
 {
-  "name": "aether-player",
+  "name": "zhushanyu-player",
   "version": "2.0.0",
-  "description": "Aether Player — Minimalist High-End Desktop Local Music Player",
-  "author": "Aether Audio Lab",
+  "description": "竹山雨 — 极简无损桌面音乐播放器",
+  "author": "Zhushanyu Studio",
   "main": "./out/main/index.mjs",
   "type": "module",
   "scripts": {
@@ -29,7 +29,9 @@
     "electron": "^34.3.0",
     "electron-builder": "^26.8.1",
     "electron-vite": "^3.0.0",
+    "png-to-ico": "^3.0.2",
     "postcss": "^8.5.3",
+    "sharp": "^0.35.6",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"

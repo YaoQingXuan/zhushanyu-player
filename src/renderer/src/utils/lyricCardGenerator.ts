@@ -317,7 +317,7 @@ export async function generateLyricCardPngDataUrl(
     ctx.fillStyle = 'rgba(255, 255, 255, 0.36)'
     ctx.font = `600 18px ${fontStack}`
     ctx.textAlign = 'right'
-    ctx.fillText('AETHER PLAYER', CARD_W - 148, footerY + 30)
+    ctx.fillText('竹山雨', CARD_W - 148, footerY + 30)
 
     return canvas.toDataURL('image/png')
   } finally {

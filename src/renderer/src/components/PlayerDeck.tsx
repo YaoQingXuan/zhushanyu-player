@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import defaultAppIcon from '../assets/app-icon.png'
 import {
   Captions,
   Loader2,
@@ -511,18 +512,21 @@ export const PlayerDeck: React.FC<PlayerDeckProps> = ({
                   className="h-full w-full object-cover select-none"
                   draggable={false}
                 />
+              ) : currentTrack ? (
+                <img
+                  src={defaultAppIcon}
+                  alt={currentTrack.title}
+                  className="h-full w-full object-cover select-none"
+                  draggable={false}
+                />
               ) : (
                 <div className="relative flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-white/[0.04] to-black/35">
-                  <div
-                    className={`relative flex h-44 w-44 items-center justify-center rounded-full border border-white/[0.07] bg-[#0B0D14]/65 shadow-inner ${
-                      isPlaying && !quietMode ? 'animate-spin' : ''
-                    }`}
-                    style={{ animationDuration: '24s' }}
-                  >
-                    <div className="h-32 w-32 rounded-full border border-white/[0.04]" />
-                    <div className="absolute h-20 w-20 rounded-full border border-white/[0.05]" />
-                    <div className="absolute h-7 w-7 rounded-full border border-white/[0.12] bg-white/[0.04]" />
-                  </div>
+                  <img
+                    src={defaultAppIcon}
+                    alt="竹山雨"
+                    className="h-36 w-36 rounded-[22%] object-cover opacity-90 drop-shadow-[0_12px_28px_rgba(0,0,0,0.45)] select-none"
+                    draggable={false}
+                  />
 
                   {!currentTrack && (
                     <button
@@ -596,9 +600,9 @@ export const PlayerDeck: React.FC<PlayerDeckProps> = ({
         <div className="mt-7 w-full px-1 text-center">
           <h1
             className="truncate text-[21px] font-semibold tracking-[-0.02em] text-white/95"
-            title={currentTrack?.title ?? 'Aether Player'}
+            title={currentTrack?.title ?? '竹山雨'}
           >
-            {currentTrack ? currentTrack.title : 'Aether Player'}
+            {currentTrack ? currentTrack.title : '竹山雨'}
           </h1>
 
           <p

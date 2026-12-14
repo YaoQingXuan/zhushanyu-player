@@ -26,6 +26,7 @@ import type {
   ScanFolderResult,
   TrayPlaybackSyncPayload,
   UpdateLyricsOffsetPayload,
+  UpdateLyricsSwapPayload,
   WindowPoint
 } from '../shared/types'
 import { loadAppConfig, saveAppConfig } from './configStore'
@@ -34,6 +35,7 @@ import {
   resolveTrackLyrics4Tier,
   saveManualLyricsOverride,
   saveTrackLyricsOffset,
+  saveTrackLyricsSwapBilingual,
   searchManualLyricsCandidates
 } from './lyricsEngine'
 import { parseAudioTrackDetail, scanFoldersForTracks } from './metadata'
@@ -50,7 +52,7 @@ const DESKTOP_LYRICS_HEIGHT = 135
 registerLocalAudioScheme()
 
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.aether.player')
+  app.setAppUserModelId('com.zhushanyu.player')
 }
 
 let mainWindow: BrowserWindow | null = null
@@ -298,7 +300,7 @@ function ensureMiniWindow(savedPos: WindowPoint | null): BrowserWindow {
     fullscreenable: false,
     hasShadow: false,
     show: false,
-    title: 'Aether Mini Capsule',
+    title: '竹山雨 · 迷你胶囊',
     webPreferences: {
       preload: getPreloadScriptPath(),
       sandbox: false,
@@ -378,7 +380,7 @@ function ensureDesktopLyricsWindow(savedPos: WindowPoint | null): BrowserWindow 
     fullscreenable: false,
     hasShadow: false,
     show: false,
-    title: 'Aether Desktop Lyrics',
+    title: '竹山雨 · 桌面歌词',
     webPreferences: {
       preload: getPreloadScriptPath(),
       sandbox: false,
@@ -516,13 +518,13 @@ function formatTrayTrackHeader(state: TrayPlaybackSyncPayload): {
   if (!state.title) {
     return {
       menuLabel: '未播放曲目',
-      tooltip: 'Aether Player'
+      tooltip: '竹山雨'
     }
   }
   const full = `${state.title} - ${state.artist || '未知歌手'}`
   return {
     menuLabel: truncateLabel(full, 28),
-    tooltip: `Aether Player · ${truncateLabel(full, 60)}`
+    tooltip: `竹山雨 · ${truncateLabel(full, 60)}`
   }
 }
 
@@ -615,13 +617,13 @@ function rebuildTrayContextMenu(): void {
     },
     { type: 'separator' },
     {
-      label: '显示主界面',
+      label: '显示竹山雨',
       click: () => {
         restoreAndFocusMainWindow()
       }
     },
     {
-      label: '彻底退出 Aether Player',
+      label: '彻底退出竹山雨',
       click: () => {
         quitApplicationCompletely()
       }
@@ -688,7 +690,9 @@ function registerGlobalShortcuts(): void {
 }
 
 function createMainWindow(): BrowserWindow {
-  const windowIconPath = resolveBuildAssetPath('icon.ico')
+  const pngIconPath = resolveBuildAssetPath('icon.png')
+  const icoIconPath = resolveBuildAssetPath('icon.ico')
+  const windowIconPath = fs.existsSync(pngIconPath) ? pngIconPath : icoIconPath
 
   const win = new BrowserWindow({
     width: 1180,
@@ -699,7 +703,7 @@ function createMainWindow(): BrowserWindow {
     backgroundColor: '#0B0C10',
     show: false,
     autoHideMenuBar: true,
-    title: 'Aether Player',
+    title: '竹山雨',
     icon: fs.existsSync(windowIconPath) ? windowIconPath : undefined,
     webPreferences: {
       preload: getPreloadScriptPath(),
@@ -776,7 +780,7 @@ function createMainWindow(): BrowserWindow {
 
 function sanitizeFileName(raw: string): string {
   const cleaned = raw.replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_').trim()
-  return cleaned || 'Aether_Lyric_Card.png'
+  return cleaned || '竹山雨_歌词卡片.png'
 }
 
 function registerIpcHandlers(): void {
@@ -1086,6 +1090,13 @@ function registerIpcHandlers(): void {
     'library:updateLyricsOffset',
     async (_event, payload: UpdateLyricsOffsetPayload) => {
       return saveTrackLyricsOffset(payload)
+    }
+  )
+
+  ipcMain.handle(
+    'library:updateLyricsSwapBilingual',
+    async (_event, payload: UpdateLyricsSwapPayload) => {
+      return saveTrackLyricsSwapBilingual(payload)
     }
   )
 

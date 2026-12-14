@@ -79,6 +79,95 @@ export function hasJapaneseKana(text: string): boolean {
   return KANA_RE.test(text)
 }
 
+export function hasAnyCjk(text: string): boolean {
+  return /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(text)
+}
+
+export interface FocalChunk {
+  text: string
+  isAccent: boolean
+  weight: number
+}
+
+/**
+ * Splits a primary lyric into 2-3 natural phrase chunks for Style 8 (Kinetic Focal),
+ * alternating between bold accent chunks and light wide-spaced chunks.
+ */
+export function splitFocalChunks(text: string): FocalChunk[] {
+  const clean = text.trim()
+  if (!clean) return []
+
+  // 1. Try splitting by natural commas / pauses / slashes first
+  const rawParts = clean
+    .split(/[，,、；;—]+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+
+  let chunks: string[] = []
+  if (rawParts.length >= 2 && rawParts.length <= 4) {
+    chunks = rawParts.slice(0, 3)
+    if (rawParts.length > 3) {
+      chunks[2] = rawParts.slice(2).join(' ')
+    }
+  } else {
+    // 2. If English/Latin multi-word, split into 2-3 balanced word groups
+    const words = clean.split(/\s+/).filter(Boolean)
+    if (words.length >= 4 && isPredominantlyLatin(clean)) {
+      const targetGroups = words.length >= 7 ? 3 : 2
+      const per = Math.ceil(words.length / targetGroups)
+      for (let i = 0; i < words.length; i += per) {
+        chunks.push(words.slice(i, i + per).join(' '))
+      }
+    } else if (clean.length >= 6) {
+      // 3. CJK phrase without punctuation -> split cleanly into 2 or 3 halves
+      const parts = clean.length >= 12 ? 3 : 2
+      const step = Math.ceil(clean.length / parts)
+      for (let i = 0; i < clean.length; i += step) {
+        chunks.push(clean.slice(i, i + step))
+      }
+    } else {
+      chunks = [clean]
+    }
+  }
+
+  return chunks.map((chunkText, idx) => ({
+    text: chunkText,
+    // Alternate accent/light; if 3 chunks, make middle or outer focal accent
+    isAccent: chunks.length === 3 ? idx === 1 || idx === 0 : idx === 0,
+    weight: Math.max(1, chunkText.length)
+  }))
+}
+
+export interface DriftAnchor {
+  id: number
+  leftPct: number
+  topPct: number
+  side: 'left' | 'right' | 'center'
+  align: 'left' | 'right' | 'center'
+}
+
+export const CANVAS_DRIFT_ANCHORS: DriftAnchor[] = [
+  { id: 0, leftPct: 16, topPct: 28, side: 'left', align: 'left' },    // ① Top-left quadrant
+  { id: 1, leftPct: 56, topPct: 34, side: 'right', align: 'right' },  // ② Right-mid upper
+  { id: 2, leftPct: 34, topPct: 48, side: 'center', align: 'center' },// ③ Golden center
+  { id: 3, leftPct: 18, topPct: 62, side: 'left', align: 'left' },    // ④ Bottom-left quadrant
+  { id: 4, leftPct: 52, topPct: 60, side: 'right', align: 'right' }   // ⑤ Bottom-right quadrant
+]
+
+/**
+ * Deterministic pseudo-random anchor picker for Style 7 (Canvas Drift):
+ * Guarantees two adjacent lines never land in the same zone and alternates left/right stereo feel.
+ */
+export function pickCanvasDriftAnchor(lyricIndex: number, prevAnchorId: number | null): DriftAnchor {
+  const safeIdx = Math.max(0, lyricIndex)
+  const preferLeft = safeIdx % 2 === 0
+  const pool = CANVAS_DRIFT_ANCHORS.filter((a) => a.id !== prevAnchorId)
+  const sideMatched = pool.filter((a) => (preferLeft ? a.side !== 'right' : a.side !== 'left'))
+  const candidates = sideMatched.length > 0 ? sideMatched : pool
+  const hash = ((safeIdx * 2654435761) >>> 0) % candidates.length
+  return candidates[hash]
+}
+
 function isOrphanFragment(fragment: string): boolean {
   const trimmed = fragment.trim()
   if (!trimmed) return true
