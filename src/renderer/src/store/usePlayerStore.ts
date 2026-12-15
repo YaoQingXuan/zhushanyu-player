@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   AmbianceMode,
+  AmbientSoundConfig,
   LyricBookmark,
   LyricLine,
   LyricsDisplayMode,
@@ -15,6 +16,7 @@ import type {
   WaveLyricStyle,
   WaveLyricStyleMode
 } from '@shared/types'
+import { ambientSoundEngine } from '../core/AmbientSoundEngine'
 import { audioEngine } from '../core/AudioEngine'
 import {
   bindSystemMediaControls,
@@ -74,6 +76,11 @@ interface PlayerState {
   autoRoutingNotice: { text: string; key: number } | null
   audioError: string | null
 
+  // Ambient Soundscape & Sleep Timer
+  ambientSound: AmbientSoundConfig
+  sleepTimerMode: 'off' | 'countdown' | 'after-track'
+  sleepRemainingSec: number | null
+
   // Actions
   initialize: () => Promise<void>
   importFolder: () => Promise<void>
@@ -109,6 +116,14 @@ interface PlayerState {
   resetLyricsOffset: () => Promise<void>
   toggleLyricsDisplayMode: () => LyricsDisplayMode
   toggleSwapBilingual: () => Promise<boolean>
+  updateAmbientSound: (patch: Partial<AmbientSoundConfig>) => void
+  startSleepTimer: (minutes: number) => void
+  startSleepAfterTrack: () => void
+  cancelSleepTimer: () => void
+  importAndPlayAudioPaths: (filePaths: string[]) => Promise<TrackItem | null>
+  replaceLocalCoverFromDialog: () => Promise<boolean>
+  bindDroppedCoverImage: (file: File) => Promise<boolean>
+  refetchCoverOnline: () => Promise<string | null>
 }
 
 const PLAY_MODE_ORDER: PlayMode[] = ['sequence', 'loop', 'shuffle']
@@ -142,6 +157,25 @@ let initializePromise: Promise<void> | null = null
 let scanUnsubscribe: (() => void) | null = null
 let mediaSessionUnsubscribe: (() => void) | null = null
 let lastPositionSyncAt = 0
+let sleepTimerInterval: number | null = null
+
+function clearSleepInterval(): void {
+  if (sleepTimerInterval !== null) {
+    window.clearInterval(sleepTimerInterval)
+    sleepTimerInterval = null
+  }
+}
+
+function encodeTrackIdFromPath(filePath: string): string {
+  const bytes = new TextEncoder().encode(filePath.toLowerCase())
+  let bin = ''
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i])
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+const SUPPORTED_AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|ogg)$/i
 let metadataFetchToken = 0
 let volumePersistTimer: number | null = null
 
@@ -243,6 +277,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         })
 
         const { currentTrack, coverDataUrl } = get()
+        ambientSoundEngine.setMusicPlaying(snap.isPlaying)
         syncSystemMediaMetadataAndState({
           track: currentTrack,
           coverDataUrl,
@@ -275,6 +310,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         }
       },
       onEnded: () => {
+        if (get().sleepTimerMode === 'after-track') {
+          get().cancelSleepTimer()
+          audioEngine.pause()
+          void window.aetherAPI.windowControls.minimize()
+          return
+        }
         void get().playNext(true)
       }
     })
@@ -320,6 +361,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     detectedBpm: null,
     autoRoutingNotice: null,
     audioError: null,
+    ambientSound: {
+      rainEnabled: false,
+      rainVolume: 0.38,
+      vinylEnabled: false,
+      vinylVolume: 0.24,
+      syncWithMusic: true
+    },
+    sleepTimerMode: 'off',
+    sleepRemainingSec: null,
 
     initialize: async () => {
       if (get().hydrated) return
@@ -379,8 +429,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           waveLyricStyleMode: loadedStyleMode,
           waveLyricStyle: loadedStyleMode === 'auto' ? 'kinetic-ripple' : loadedStyleMode,
           bookmarksByTrack: config.bookmarksByTrack ?? {},
-          lyricsDisplayMode: config.lyricsDisplayMode ?? 'bilingual'
+          lyricsDisplayMode: config.lyricsDisplayMode ?? 'bilingual',
+          ambientSound: config.ambientSound ?? {
+            rainEnabled: false,
+            rainVolume: 0.38,
+            vinylEnabled: false,
+            vinylVolume: 0.24,
+            syncWithMusic: true
+          }
         })
+        void ambientSoundEngine.applyConfig(get().ambientSound)
 
         if (config.playlist.length > 0) {
           const initialTrack =
@@ -608,6 +666,33 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           coverDataUrl: detail.coverDataUrl,
           isPlaying: get().isPlaying
         })
+
+        // If fast local lookup (Tiers 1-3) had no cover, asynchronously run Tier 4 HD completion
+        if (!detail.coverDataUrl) {
+          void window.aetherAPI.library
+            .resolveTrackCover({
+              trackId: updatedTrack.id,
+              filePath: updatedTrack.filePath,
+              fileName: updatedTrack.fileName,
+              title: updatedTrack.title,
+              artist: updatedTrack.artist
+            })
+            .then((coverRes) => {
+              if (token !== metadataFetchToken) return
+              if (get().currentTrack?.id !== updatedTrack.id) return
+              if (coverRes.coverUrl) {
+                set({ coverDataUrl: coverRes.coverUrl })
+                syncSystemMediaMetadataAndState({
+                  track: updatedTrack,
+                  coverDataUrl: coverRes.coverUrl,
+                  isPlaying: get().isPlaying
+                })
+              }
+            })
+            .catch(() => {
+              // keep fallback app icon silently
+            })
+        }
 
         // Execute 4-Tier Lyrics Engine in Main process
         const resolved = await window.aetherAPI.library.resolveTrackLyrics({
@@ -1010,6 +1095,190 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         swapBilingual: nextSwap
       })
       return nextSwap
+    },
+
+    updateAmbientSound: (patch: Partial<AmbientSoundConfig>) => {
+      const next: AmbientSoundConfig = {
+        ...get().ambientSound,
+        ...patch
+      }
+      set({ ambientSound: next })
+      void ambientSoundEngine.applyConfig(next)
+      void window.aetherAPI.config.save({ ambientSound: next })
+    },
+
+    startSleepTimer: (minutes: number) => {
+      clearSleepInterval()
+      const totalSec = Math.max(1, Math.round(minutes * 60))
+      audioEngine.setSleepFadeMultiplier(1)
+      ambientSoundEngine.setSleepFadeMultiplier(1)
+      set({ sleepTimerMode: 'countdown', sleepRemainingSec: totalSec })
+
+      sleepTimerInterval = window.setInterval(() => {
+        const rem = get().sleepRemainingSec
+        if (rem === null || get().sleepTimerMode !== 'countdown') {
+          clearSleepInterval()
+          return
+        }
+        const nextRem = rem - 1
+        if (nextRem <= 0) {
+          clearSleepInterval()
+          audioEngine.setSleepFadeMultiplier(0)
+          ambientSoundEngine.setSleepFadeMultiplier(0)
+          audioEngine.pause()
+          set({ sleepTimerMode: 'off', sleepRemainingSec: null })
+          window.setTimeout(() => {
+            audioEngine.setSleepFadeMultiplier(1)
+            ambientSoundEngine.setSleepFadeMultiplier(1)
+          }, 220)
+          void window.aetherAPI.windowControls.minimize()
+          return
+        }
+
+        if (nextRem <= 30) {
+          const scale = nextRem / 30
+          audioEngine.setSleepFadeMultiplier(scale)
+          ambientSoundEngine.setSleepFadeMultiplier(scale)
+        }
+        set({ sleepRemainingSec: nextRem })
+      }, 1000)
+    },
+
+    startSleepAfterTrack: () => {
+      clearSleepInterval()
+      audioEngine.setSleepFadeMultiplier(1)
+      ambientSoundEngine.setSleepFadeMultiplier(1)
+      set({ sleepTimerMode: 'after-track', sleepRemainingSec: null })
+    },
+
+    cancelSleepTimer: () => {
+      clearSleepInterval()
+      audioEngine.setSleepFadeMultiplier(1)
+      ambientSoundEngine.setSleepFadeMultiplier(1)
+      set({ sleepTimerMode: 'off', sleepRemainingSec: null })
+    },
+
+    importAndPlayAudioPaths: async (filePaths: string[]) => {
+      const validPaths = filePaths.filter((p) => SUPPORTED_AUDIO_EXT_RE.test(p))
+      if (validPaths.length === 0) return null
+
+      const currentPlaylist = [...get().playlist]
+      const byPathLower = new Map<string, TrackItem>()
+      for (const item of currentPlaylist) {
+        byPathLower.set(item.filePath.toLowerCase(), item)
+      }
+
+      let firstTrack: TrackItem | null = null
+      let changed = false
+
+      for (const fp of validPaths) {
+        const key = fp.toLowerCase()
+        const existing = byPathLower.get(key)
+        if (existing) {
+          if (!firstTrack) firstTrack = existing
+          continue
+        }
+
+        const fileName = fp.split(/[\\/]/).pop() || fp
+        const ext = fileName.includes('.') ? fileName.split('.').pop()?.toUpperCase() || 'AUDIO' : 'AUDIO'
+        const baseName = fileName.replace(/\.[^.]+$/, '')
+
+        let metaTitle = baseName
+        let metaArtist = '未知歌手'
+        let metaAlbum = '未知专辑'
+        let metaDuration = 0
+        try {
+          const meta = await window.aetherAPI.library.parseTrackMetadata(fp)
+          if (meta.title) metaTitle = meta.title
+          if (meta.artist) metaArtist = meta.artist
+          if (meta.album) metaAlbum = meta.album
+          if (meta.duration) metaDuration = meta.duration
+        } catch {
+          // fallback to filename
+        }
+
+        const item: TrackItem = {
+          id: encodeTrackIdFromPath(fp),
+          filePath: fp,
+          fileName,
+          title: metaTitle,
+          artist: metaArtist,
+          album: metaAlbum,
+          duration: metaDuration,
+          format: ext
+        }
+        currentPlaylist.push(item)
+        byPathLower.set(key, item)
+        if (!firstTrack) firstTrack = item
+        changed = true
+      }
+
+      if (changed) {
+        set({ playlist: currentPlaylist })
+        void window.aetherAPI.config.save({ playlist: currentPlaylist })
+      }
+
+      if (firstTrack) {
+        await get().selectTrack(firstTrack, true)
+      }
+      return firstTrack
+    },
+
+    replaceLocalCoverFromDialog: async () => {
+      const currentTrack = get().currentTrack
+      if (!currentTrack) return false
+      const res = await window.aetherAPI.library.replaceCoverDialog(currentTrack.filePath)
+      if (res.canceled || !res.resolved?.coverUrl) return false
+      if (get().currentTrack?.id !== currentTrack.id) return false
+      set({ coverDataUrl: res.resolved.coverUrl })
+      syncSystemMediaMetadataAndState({
+        track: currentTrack,
+        coverDataUrl: res.resolved.coverUrl,
+        isPlaying: get().isPlaying
+      })
+      return true
+    },
+
+    bindDroppedCoverImage: async (file: File) => {
+      const currentTrack = get().currentTrack
+      if (!currentTrack) return false
+      const buf = new Uint8Array(await file.arrayBuffer())
+      const resolved = await window.aetherAPI.library.bindDroppedCoverBytes({
+        filePath: currentTrack.filePath,
+        bytes: buf
+      })
+      if (!resolved?.coverUrl) return false
+      if (get().currentTrack?.id !== currentTrack.id) return false
+      set({ coverDataUrl: resolved.coverUrl })
+      syncSystemMediaMetadataAndState({
+        track: currentTrack,
+        coverDataUrl: resolved.coverUrl,
+        isPlaying: get().isPlaying
+      })
+      return true
+    },
+
+    refetchCoverOnline: async () => {
+      const currentTrack = get().currentTrack
+      if (!currentTrack) return null
+      const res = await window.aetherAPI.library.resolveTrackCover({
+        trackId: currentTrack.id,
+        filePath: currentTrack.filePath,
+        fileName: currentTrack.fileName,
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        forceRefresh: true
+      })
+      if (get().currentTrack?.id !== currentTrack.id) return null
+      if (res.coverUrl) {
+        set({ coverDataUrl: res.coverUrl })
+        syncSystemMediaMetadataAndState({
+          track: currentTrack,
+          coverDataUrl: res.coverUrl,
+          isPlaying: get().isPlaying
+        })
+      }
+      return res.coverUrl
     }
   }
 })

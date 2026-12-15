@@ -34,6 +34,28 @@ win:
       arch:
         - x64
 
+fileAssociations:
+  - ext: mp3
+    name: MP3 Audio
+    description: 竹山雨音频文件 (MP3)
+    icon: build/icon.ico
+  - ext: flac
+    name: FLAC Lossless Audio
+    description: 竹山雨无损音频 (FLAC)
+    icon: build/icon.ico
+  - ext: wav
+    name: WAV Audio
+    description: 竹山雨无损音频 (WAV)
+    icon: build/icon.ico
+  - ext: m4a
+    name: M4A Audio
+    description: 竹山雨音频文件 (M4A)
+    icon: build/icon.ico
+  - ext: ogg
+    name: OGG Audio
+    description: 竹山雨音频文件 (OGG)
+    icon: build/icon.ico
+
 nsis:
   oneClick: false
   perMachine: false

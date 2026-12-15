@@ -71,6 +71,12 @@ class AudioEngine {
   private listeners = new Set<AudioEngineEvents>()
   private rafId: number | null = null
   private loadRequestId = 0
+  private fadePauseTimer: number | null = null
+  private fadeToken = 0
+  private _isFadingOut = false
+  private sleepFadeScale = 1
+  private deviceChangeTimer: number | null = null
+  private contextCallbacks = new Set<(ctx: AudioContext) => void>()
 
   private _volume = 0.8
   private _muted = false
@@ -98,6 +104,7 @@ class AudioEngine {
     this.audio.volume = this._volume
 
     this.bindAudioElementEvents()
+    this.bindDeviceChangeRecovery()
 
     // Zero-GPU background gate: halt rAF ticker when hidden/minimized, resume when visible
     renderGate.subscribe((active) => {
@@ -146,6 +153,9 @@ class AudioEngine {
       this.gainNode = gain
       this.frequencyBuffer = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount))
       this.attachStereoSplitters()
+      for (const cb of this.contextCallbacks) {
+        cb(ctx)
+      }
     }
 
     if (this.audioContext.state === 'suspended') {
@@ -172,6 +182,73 @@ class AudioEngine {
     this.rightAnalyser = right
     this.leftTimeBuffer = new Uint8Array(new ArrayBuffer(left.fftSize))
     this.rightTimeBuffer = new Uint8Array(new ArrayBuffer(right.fftSize))
+  }
+
+  public async ensureContext(): Promise<AudioContext> {
+    await this.ensureAudioGraph()
+    return this.audioContext!
+  }
+
+  public getAudioContext(): AudioContext | null {
+    return this.audioContext
+  }
+
+  public onAudioContextReady(cb: (ctx: AudioContext) => void): () => void {
+    this.contextCallbacks.add(cb)
+    if (this.audioContext) cb(this.audioContext)
+    return () => {
+      this.contextCallbacks.delete(cb)
+    }
+  }
+
+  private getTargetGain(): number {
+    return this._muted ? 0 : this._volume * this.sleepFadeScale
+  }
+
+  private clearPauseFadeTimer(): void {
+    if (this.fadePauseTimer !== null) {
+      window.clearTimeout(this.fadePauseTimer)
+      this.fadePauseTimer = null
+    }
+    this._isFadingOut = false
+  }
+
+  private bindDeviceChangeRecovery(): void {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.addEventListener !== 'function'
+    ) {
+      return
+    }
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      if (this.deviceChangeTimer !== null) {
+        window.clearTimeout(this.deviceChangeTimer)
+      }
+      this.deviceChangeTimer = window.setTimeout(() => {
+        this.deviceChangeTimer = null
+        void this.recoverAfterDeviceChange()
+      }, 500)
+    })
+  }
+
+  private async recoverAfterDeviceChange(): Promise<void> {
+    if (this.audio.paused || this.audio.ended || this._isFadingOut) return
+    try {
+      if (this.audioContext && this.audioContext.state !== 'running') {
+        await this.audioContext.resume()
+      }
+      const beforeTime = this.audio.currentTime
+      window.setTimeout(() => {
+        if (this.audio.paused || this.audio.ended || this._isFadingOut) return
+        if (Math.abs(this.audio.currentTime - beforeTime) < 0.015) {
+          this.audio.currentTime = beforeTime
+          void this.audio.play().catch(() => {})
+        }
+      }, 180)
+    } catch {
+      // Ignore transient device enumeration errors
+    }
   }
 
   /**
@@ -310,6 +387,8 @@ class AudioEngine {
 
   public async loadTrack(filePath: string, autoPlay = true): Promise<void> {
     const currentReqId = ++this.loadRequestId
+    this.clearPauseFadeTimer()
+    const token = ++this.fadeToken
     this._error = null
     this._isBuffering = true
     this.stopTicker()
@@ -328,7 +407,14 @@ class AudioEngine {
 
     try {
       await this.ensureAudioGraph()
-      if (currentReqId !== this.loadRequestId) return
+      if (currentReqId !== this.loadRequestId || token !== this.fadeToken) return
+      if (this.gainNode && this.audioContext) {
+        const now = this.audioContext.currentTime
+        const target = Math.max(0.0001, this.getTargetGain())
+        this.gainNode.gain.cancelScheduledValues(now)
+        this.gainNode.gain.setValueAtTime(0.0001, now)
+        this.gainNode.gain.linearRampToValueAtTime(target, now + 0.12)
+      }
       await this.audio.play()
     } catch (err) {
       if (currentReqId !== this.loadRequestId) return
@@ -343,9 +429,23 @@ class AudioEngine {
 
   public async play(): Promise<void> {
     if (!this.audio.src) return
+    this.clearPauseFadeTimer()
+    const token = ++this.fadeToken
     try {
       await this.ensureAudioGraph()
-      await this.audio.play()
+      if (token !== this.fadeToken) return
+      if (this.gainNode && this.audioContext) {
+        const now = this.audioContext.currentTime
+        const currentGain = Math.max(0.0001, this.gainNode.gain.value)
+        const startGain = this.audio.paused ? 0.0001 : currentGain
+        const target = Math.max(0.0001, this.getTargetGain())
+        this.gainNode.gain.cancelScheduledValues(now)
+        this.gainNode.gain.setValueAtTime(startGain, now)
+        this.gainNode.gain.linearRampToValueAtTime(target, now + 0.12)
+      }
+      if (this.audio.paused || this.audio.ended) {
+        await this.audio.play()
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return
       this._error = err instanceof Error ? err.message : '播放失败'
@@ -354,11 +454,30 @@ class AudioEngine {
   }
 
   public pause(): void {
-    this.audio.pause()
+    if (this.audio.paused) return
+    if (!this.gainNode || !this.audioContext) {
+      this.audio.pause()
+      return
+    }
+    this.clearPauseFadeTimer()
+    const token = ++this.fadeToken
+    this._isFadingOut = true
+    const now = this.audioContext.currentTime
+    const startVal = Math.max(0.0001, this.gainNode.gain.value)
+    this.gainNode.gain.cancelScheduledValues(now)
+    this.gainNode.gain.setValueAtTime(startVal, now)
+    this.gainNode.gain.linearRampToValueAtTime(0.0001, now + 0.12)
+
+    this.fadePauseTimer = window.setTimeout(() => {
+      if (token !== this.fadeToken) return
+      this.fadePauseTimer = null
+      this._isFadingOut = false
+      this.audio.pause()
+    }, 125)
   }
 
   public async togglePlay(): Promise<void> {
-    if (this.audio.paused || this.audio.ended) {
+    if (this.audio.paused || this.audio.ended || this._isFadingOut) {
       await this.play()
     } else {
       this.pause()
@@ -373,6 +492,16 @@ class AudioEngine {
     this.emitTime()
   }
 
+  public setSleepFadeMultiplier(multiplier: number): void {
+    this.sleepFadeScale = Math.max(0, Math.min(1, multiplier))
+    if (this.gainNode && this.audioContext && !this._isFadingOut) {
+      const target = this.getTargetGain()
+      this.gainNode.gain.setTargetAtTime(target, this.audioContext.currentTime, 0.025)
+    } else if (!this.gainNode) {
+      this.audio.volume = this.getTargetGain()
+    }
+  }
+
   public setVolume(volume: number): void {
     const clamped = Math.max(0, Math.min(1, volume))
     this._volume = clamped
@@ -380,21 +509,21 @@ class AudioEngine {
       this._muted = false
     }
 
-    if (this.gainNode && this.audioContext) {
-      const target = this._muted ? 0 : this._volume
+    if (this.gainNode && this.audioContext && !this._isFadingOut) {
+      const target = this.getTargetGain()
       this.gainNode.gain.setTargetAtTime(target, this.audioContext.currentTime, 0.012)
-    } else {
-      this.audio.volume = this._muted ? 0 : this._volume
+    } else if (!this.gainNode) {
+      this.audio.volume = this.getTargetGain()
     }
     this.emitState()
   }
 
   public setMuted(muted: boolean): void {
     this._muted = muted
-    if (this.gainNode && this.audioContext) {
-      const target = this._muted ? 0 : this._volume
+    if (this.gainNode && this.audioContext && !this._isFadingOut) {
+      const target = this.getTargetGain()
       this.gainNode.gain.setTargetAtTime(target, this.audioContext.currentTime, 0.012)
-    } else {
+    } else if (!this.gainNode) {
       this.audio.muted = this._muted
     }
     this.emitState()

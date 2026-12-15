@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react'
 import defaultAppIcon from '../assets/app-icon.png'
+import { AmbientTriggerButton } from './AmbientPopover'
 import {
   Captions,
+  ImagePlus,
   Loader2,
   LockOpen,
   Pause,
   PictureInPicture2,
   Play,
+  RefreshCw,
   Repeat,
   Repeat1,
   Shuffle,
@@ -88,6 +91,30 @@ export const PlayerDeck: React.FC<PlayerDeckProps> = ({
   const setManualSearchOpen = usePlayerStore((s) => s.setManualSearchOpen)
   const importLocalLrcForCurrentTrack = usePlayerStore((s) => s.importLocalLrcForCurrentTrack)
   const setTrackManualInstrumental = usePlayerStore((s) => s.setTrackManualInstrumental)
+  const replaceLocalCoverFromDialog = usePlayerStore((s) => s.replaceLocalCoverFromDialog)
+  const bindDroppedCoverImage = usePlayerStore((s) => s.bindDroppedCoverImage)
+  const refetchCoverOnline = usePlayerStore((s) => s.refetchCoverOnline)
+
+  const [coverContextMenu, setCoverContextMenu] = useState<{ x: number; y: number } | null>(null)
+  const coverMenuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!coverContextMenu) return
+    const handleOutside = (e: MouseEvent): void => {
+      if (coverMenuRef.current && !coverMenuRef.current.contains(e.target as Node)) {
+        setCoverContextMenu(null)
+      }
+    }
+    const handleEsc = (e: KeyboardEvent): void => {
+      if (e.code === 'Escape') setCoverContextMenu(null)
+    }
+    window.addEventListener('mousedown', handleOutside)
+    window.addEventListener('keydown', handleEsc)
+    return () => {
+      window.removeEventListener('mousedown', handleOutside)
+      window.removeEventListener('keydown', handleEsc)
+    }
+  }, [coverContextMenu])
 
   const [isScrubbing, setIsScrubbing] = useState(false)
   const [scrubValue, setScrubValue] = useState(0)
@@ -500,6 +527,33 @@ export const PlayerDeck: React.FC<PlayerDeckProps> = ({
             <div
               ref={coverCardRef}
               data-testid="album-cover-card"
+              onContextMenu={(e) => {
+                if (!currentTrack) return
+                e.preventDefault()
+                e.stopPropagation()
+                const x = Math.min(e.clientX, window.innerWidth - 200)
+                const y = Math.min(e.clientY, window.innerHeight - 100)
+                setCoverContextMenu({ x, y })
+              }}
+              onDragOver={(e) => {
+                if (!currentTrack) return
+                e.preventDefault()
+                e.stopPropagation()
+                e.dataTransfer.dropEffect = 'copy'
+              }}
+              onDrop={(e) => {
+                if (!currentTrack) return
+                const files = Array.from(e.dataTransfer.files)
+                const imgFile = files.find((f) => /\.(jpg|jpeg|png|webp)$/i.test(f.name))
+                if (!imgFile) return
+                e.preventDefault()
+                e.stopPropagation()
+                void bindDroppedCoverImage(imgFile).then((ok) => {
+                  if (ok) {
+                    setAmbianceBadgeText('已替换专辑封面')
+                  }
+                })
+              }}
               className="relative h-full w-full overflow-hidden rounded-[26px] bg-white/[0.03] ring-1 ring-inset ring-white/[0.11] will-change-transform"
               style={{
                 boxShadow: restingShadow
@@ -842,6 +896,8 @@ export const PlayerDeck: React.FC<PlayerDeckProps> = ({
               >
                 <PictureInPicture2 className="h-3.5 w-3.5" />
               </button>
+
+              <AmbientTriggerButton />
             </div>
 
             <div className="flex items-center gap-4">
@@ -918,6 +974,49 @@ export const PlayerDeck: React.FC<PlayerDeckProps> = ({
           </div>
         </div>
       </div>
+
+      {coverContextMenu && currentTrack && (
+        <div
+          ref={coverMenuRef}
+          data-testid="cover-context-menu"
+          role="menu"
+          style={{ left: `${coverContextMenu.x}px`, top: `${coverContextMenu.y}px` }}
+          className="fixed z-50 w-48 rounded-xl border border-white/[0.12] bg-[#0D1018]/92 p-1.5 shadow-[0_20px_56px_rgba(0,0,0,0.68)] backdrop-blur-2xl"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="menu-replace-cover"
+            onClick={() => {
+              setCoverContextMenu(null)
+              void replaceLocalCoverFromDialog().then((ok) => {
+                if (ok) setAmbianceBadgeText('已替换本地封面')
+              })
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-white/85 transition hover:bg-white/[0.08] hover:text-white"
+          >
+            <ImagePlus className="h-3.5 w-3.5 text-white/65" />
+            <span>替换本地封面图片</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="menu-refetch-cover"
+            onClick={() => {
+              setCoverContextMenu(null)
+              setAmbianceBadgeText('正在匹配高清封面…')
+              void refetchCoverOnline().then((url) => {
+                setAmbianceBadgeText(url ? '已更新在线封面' : '未匹配到新封面')
+              })
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-white/85 transition hover:bg-white/[0.08] hover:text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-white/65" />
+            <span>重新联网匹配封面</span>
+          </button>
+        </div>
+      )}
     </section>
   )
 }

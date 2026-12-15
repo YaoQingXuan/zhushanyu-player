@@ -3,6 +3,7 @@ import path from 'node:path'
 import { app } from 'electron'
 import type {
   AmbianceMode,
+  AmbientSoundConfig,
   LyricBookmark,
   LyricsDisplayMode,
   PersistedAppConfig,
@@ -32,7 +33,14 @@ const DEFAULT_CONFIG: PersistedAppConfig = {
   desktopLyricsLocked: false,
   desktopLyricsFontSize: 30,
   desktopLyricsBilingual: true,
-  lyricsDisplayMode: 'bilingual'
+  lyricsDisplayMode: 'bilingual',
+  ambientSound: {
+    rainEnabled: false,
+    rainVolume: 0.38,
+    vinylEnabled: false,
+    vinylVolume: 0.24,
+    syncWithMusic: true
+  }
 }
 
 let cachedConfig: PersistedAppConfig | null = null
@@ -174,6 +182,23 @@ function sanitizeWindowPoint(raw: unknown): WindowPoint | null {
   return null
 }
 
+function sanitizeAmbientSound(raw: unknown): AmbientSoundConfig {
+  const obj = raw && typeof raw === 'object' ? (raw as Partial<AmbientSoundConfig>) : {}
+  return {
+    rainEnabled: Boolean(obj.rainEnabled),
+    rainVolume:
+      typeof obj.rainVolume === 'number' && Number.isFinite(obj.rainVolume)
+        ? Math.min(1, Math.max(0, obj.rainVolume))
+        : 0.38,
+    vinylEnabled: Boolean(obj.vinylEnabled),
+    vinylVolume:
+      typeof obj.vinylVolume === 'number' && Number.isFinite(obj.vinylVolume)
+        ? Math.min(1, Math.max(0, obj.vinylVolume))
+        : 0.24,
+    syncWithMusic: typeof obj.syncWithMusic === 'boolean' ? obj.syncWithMusic : true
+  }
+}
+
 function sanitizeDesktopLyricsFontSize(raw: unknown): number {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     return Math.min(44, Math.max(22, Math.round(raw)))
@@ -273,7 +298,8 @@ export async function loadAppConfig(): Promise<PersistedAppConfig> {
       desktopLyricsBilingual:
         typeof parsed.desktopLyricsBilingual === 'boolean' ? parsed.desktopLyricsBilingual : true,
       lyricsDisplayMode:
-        parsed.lyricsDisplayMode === 'original-only' ? 'original-only' : 'bilingual'
+        parsed.lyricsDisplayMode === 'original-only' ? 'original-only' : 'bilingual',
+      ambientSound: sanitizeAmbientSound(parsed.ambientSound)
     }
 
     return cachedConfig

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import type { CompanionWindowsState, WaveLyricStyleMode } from '@shared/types'
+import { CommandPalette } from './components/CommandPalette'
 import { FluidBackground, isBlankStageTarget } from './components/FluidBackground'
 import { LyricsView } from './components/LyricsView'
 import { ManualLyricsModal } from './components/ManualLyricsModal'
@@ -52,6 +53,7 @@ export const App: React.FC = () => {
   const setWaveLyricStyle = usePlayerStore((s) => s.setWaveLyricStyle)
   const adjustLyricsOffset = usePlayerStore((s) => s.adjustLyricsOffset)
   const bindDroppedLrcFile = usePlayerStore((s) => s.bindDroppedLrcFile)
+  const importAndPlayAudioPaths = usePlayerStore((s) => s.importAndPlayAudioPaths)
 
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const coverDataUrl = usePlayerStore((s) => s.coverDataUrl)
@@ -76,6 +78,7 @@ export const App: React.FC = () => {
   const [isDraggingLrc, setIsDraggingLrc] = useState(false)
   const [globalToast, setGlobalToast] = useState<string | null>(null)
   const [isStylePickerOpen, setIsStylePickerOpen] = useState(false)
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false)
 
   const paletteRef = useRef<FluidPalette>(DEFAULT_FLUID_PALETTE)
   paletteRef.current = palette
@@ -87,6 +90,8 @@ export const App: React.FC = () => {
   const stylePickerTimerRef = useRef<number | null>(null)
   const isStylePickerOpenRef = useRef(false)
   isStylePickerOpenRef.current = isStylePickerOpen
+  const isCommandPaletteOpenRef = useRef(false)
+  isCommandPaletteOpenRef.current = isCommandPaletteOpen
 
   const clearStylePickerTimer = useCallback(() => {
     if (stylePickerTimerRef.current !== null) {
@@ -177,13 +182,25 @@ export const App: React.FC = () => {
   }, [toggleStageMode, showGlobalToast])
 
   useEffect(() => {
-    void initialize()
+    void initialize().then(() => {
+      void window.aetherAPI.library.consumeLaunchAudioFiles().then((paths) => {
+        if (paths && paths.length > 0) {
+          void importAndPlayAudioPaths(paths)
+        }
+      })
+    })
+    const unsubLaunch = window.aetherAPI.library.onLaunchAudioFiles((paths) => {
+      if (paths && paths.length > 0) {
+        void importAndPlayAudioPaths(paths)
+      }
+    })
     return () => {
+      unsubLaunch()
       if (globalToastTimerRef.current !== null) {
         window.clearTimeout(globalToastTimerRef.current)
       }
     }
-  }, [initialize])
+  }, [initialize, importAndPlayAudioPaths])
 
   // Subscribe to companion windows state & mount low-frequency IPC playback broadcaster
   useEffect(() => {
@@ -249,6 +266,21 @@ export const App: React.FC = () => {
   // Global Keyboard Shortcuts (including Ctrl+M Mini Capsule, V Dual-Stage, [ / ] ±0.5s offset)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      // Ctrl+K -> Toggle Spotlight-style Command Palette
+      if (e.code === 'KeyK' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        e.preventDefault()
+        setIsCommandPaletteOpen((prev) => !prev)
+        return
+      }
+
+      if (isCommandPaletteOpenRef.current) {
+        if (e.code === 'Escape') {
+          e.preventDefault()
+          setIsCommandPaletteOpen(false)
+        }
+        return
+      }
+
       const target = e.target as HTMLElement | null
       if (isTextEditableTarget(target)) {
         if (e.code === 'Escape') {
@@ -422,10 +454,9 @@ export const App: React.FC = () => {
     handleSwitchStageWithToast()
   }
 
-  // Drag-and-Drop .lrc file directly onto window to bind to current track
+  // Smart Drag-and-Drop routing: .lrc binds lyrics to current track; audio files add to playlist & play
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>): void => {
     e.preventDefault()
-    if (!currentTrack) return
     if (Array.from(e.dataTransfer.types).includes('Files')) {
       dragDepthRef.current += 1
       setIsDraggingLrc(true)
@@ -449,20 +480,47 @@ export const App: React.FC = () => {
     e.preventDefault()
     dragDepthRef.current = 0
     setIsDraggingLrc(false)
-    if (!currentTrack) return
 
     const files = Array.from(e.dataTransfer.files)
-    const lrcFile = files.find((f) => f.name.toLowerCase().endsWith('.lrc'))
-    if (!lrcFile) {
-      showGlobalToast('请拖入 .lrc 格式歌词文件')
+    const audioFiles = files.filter((f) => /\.(mp3|flac|wav|m4a|ogg)$/i.test(f.name))
+    if (audioFiles.length > 0) {
+      const resolvedPaths = audioFiles
+        .map((f) => {
+          const viaPreload = window.aetherAPI.library.getFilePath?.(f)
+          if (viaPreload) return viaPreload
+          return (f as File & { path?: string }).path || ''
+        })
+        .filter((p) => Boolean(p))
+
+      if (resolvedPaths.length > 0) {
+        void importAndPlayAudioPaths(resolvedPaths).then((firstTrack) => {
+          if (firstTrack) {
+            showGlobalToast(
+              resolvedPaths.length > 1
+                ? `已添加 ${resolvedPaths.length} 首曲目，正在播放：${firstTrack.title}`
+                : `正在播放：${firstTrack.title}`
+            )
+          }
+        })
+      }
       return
     }
 
-    void bindDroppedLrcFile(lrcFile).then((ok) => {
-      if (ok) {
-        showGlobalToast(`已绑定本地歌词：${lrcFile.name}`)
+    const lrcFile = files.find((f) => f.name.toLowerCase().endsWith('.lrc'))
+    if (lrcFile) {
+      if (!currentTrack) {
+        showGlobalToast('请先选择或播放一首歌曲再绑定 .lrc 歌词')
+        return
       }
-    })
+      void bindDroppedLrcFile(lrcFile).then((ok) => {
+        if (ok) {
+          showGlobalToast(`已绑定本地歌词：${lrcFile.name}`)
+        }
+      })
+      return
+    }
+
+    showGlobalToast('请拖入音频文件 (.mp3/.flac/.wav/.m4a/.ogg) 或 .lrc 歌词')
   }
 
   const isWaveStage = stageMode === 'wave'
@@ -510,11 +568,13 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Drag-and-Drop .lrc Frosted Overlay */}
-      {isDraggingLrc && currentTrack && (
+      {/* Drag-and-Drop Smart Frosted Overlay */}
+      {isDraggingLrc && (
         <div className="pointer-events-none fixed inset-4 z-50 flex items-center justify-center rounded-3xl border border-dashed border-white/30 bg-black/50 backdrop-blur-md">
           <p className="text-sm font-medium tracking-wide text-white/90">
-            松手将 .lrc 歌词绑定至「{currentTrack.title}」
+            {currentTrack
+              ? `松手添加音频立即播放，或将 .lrc 歌词绑定至「${currentTrack.title}」`
+              : '松手添加音频文件至播放列表并立即播放'}
           </p>
         </div>
       )}
@@ -610,6 +670,13 @@ export const App: React.FC = () => {
 
       {/* Layer 4: Frosted Glass Manual Lyrics Search & Correction Modal */}
       <ManualLyricsModal />
+
+      {/* Layer 5: Ctrl+K Spotlight Command Palette */}
+      <CommandPalette
+        open={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        onShowToast={showGlobalToast}
+      />
     </div>
   )
 }

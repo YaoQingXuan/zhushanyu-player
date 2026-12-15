@@ -20,6 +20,7 @@ async function buildCompactCoverThumbnail(coverDataUrl: string | null): Promise<
 
   return new Promise((resolve) => {
     const img = new Image()
+    img.crossOrigin = 'anonymous'
     img.decoding = 'async'
     img.onload = () => {
       try {

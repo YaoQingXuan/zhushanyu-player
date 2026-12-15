@@ -9,6 +9,7 @@ import {
   type TrackMetadataDetail
 } from '../shared/types'
 import { cleanSearchKeywords, readSiblingLrcFile } from './lyricsEngine'
+import { resolveFastLocalCover } from './coverEngine'
 
 const SUPPORTED_EXT_SET = new Set<string>(SUPPORTED_AUDIO_EXTENSIONS)
 
@@ -159,15 +160,15 @@ export async function parseAudioTrackDetail(filePath: string): Promise<TrackMeta
     }
 
     const cover = selectCover(metadata.common.picture)
-    if (cover && cover.data && cover.data.length > 0) {
-      const mime = cover.format?.startsWith('image/') ? cover.format : 'image/jpeg'
-      const base64 = Buffer.from(cover.data).toString('base64')
-      coverDataUrl = `data:${mime};base64,${base64}`
-    }
+    coverDataUrl = await resolveFastLocalCover(filePath, cover)
 
     embeddedLyrics = extractEmbeddedLyricsFromMetadata(metadata.common.lyrics, metadata.native)
   } catch (err) {
     console.warn(`[Metadata] Failed to parse tags for ${filePath}:`, err)
+  }
+
+  if (!coverDataUrl) {
+    coverDataUrl = await resolveFastLocalCover(filePath, null)
   }
 
   const localLrc = await readSiblingLrcFile(filePath)

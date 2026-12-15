@@ -27,8 +27,92 @@ export function registerLocalAudioScheme(): void {
         stream: true,
         bypassCSP: true
       }
+    },
+    {
+      scheme: 'local-cover',
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+        bypassCSP: true
+      }
     }
   ])
+}
+
+const COVER_MIME_MAP: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp'
+}
+
+function detectCoverResponseMime(filePath: string, header: Buffer): string {
+  if (header.length >= 2 && header[0] === 0xff && header[1] === 0xd8) {
+    return 'image/jpeg'
+  }
+  if (
+    header.length >= 4 &&
+    header[0] === 0x89 &&
+    header[1] === 0x50 &&
+    header[2] === 0x4e &&
+    header[3] === 0x47
+  ) {
+    return 'image/png'
+  }
+  if (
+    header.length >= 12 &&
+    header.toString('ascii', 0, 4) === 'RIFF' &&
+    header.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp'
+  }
+  const ext = path.extname(filePath).toLowerCase()
+  return COVER_MIME_MAP[ext] || 'image/jpeg'
+}
+
+export function setupLocalCoverProtocolHandler(): void {
+  protocol.handle('local-cover', async (request) => {
+    let url: URL
+    try {
+      url = new URL(request.url)
+    } catch {
+      return new Response('Invalid cover URL', { status: 400 })
+    }
+
+    const encodedPath = url.searchParams.get('path')
+    if (!encodedPath) {
+      return new Response('Missing path parameter', { status: 400 })
+    }
+
+    const filePath = decodeURIComponent(encodedPath)
+    let stat: fs.Stats
+    try {
+      stat = await fs.promises.stat(filePath)
+      if (!stat.isFile() || stat.size === 0) {
+        return new Response('Cover not found', { status: 404 })
+      }
+    } catch {
+      return new Response('Cover not found', { status: 404 })
+    }
+
+    try {
+      const data = await fs.promises.readFile(filePath)
+      const mime = detectCoverResponseMime(filePath, data)
+      return new Response(data, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Content-Length': String(data.byteLength),
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-cache'
+        }
+      })
+    } catch {
+      return new Response('Failed to read cover', { status: 500 })
+    }
+  })
 }
 
 /**

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AetherAPI,
   ApplyManualLyricsPayload,
@@ -7,6 +7,7 @@ import type {
   ExternalPlayerCommand,
   ManualLyricsSearchQuery,
   PersistedAppConfig,
+  ResolveCoverRequest,
   ResolveLyricsRequest,
   SaveLyricCardPayload,
   ScanProgressPayload,
@@ -146,6 +147,29 @@ const aetherAPI: AetherAPI = {
       ipcRenderer.invoke('library:updateLyricsSwapBilingual', payload),
     saveLyricCardPng: (payload: SaveLyricCardPayload) =>
       ipcRenderer.invoke('library:saveLyricCardPng', payload),
+    resolveTrackCover: (req: ResolveCoverRequest) =>
+      ipcRenderer.invoke('library:resolveTrackCover', req),
+    replaceCoverDialog: (filePath: string) =>
+      ipcRenderer.invoke('library:replaceCoverDialog', filePath),
+    bindDroppedCoverBytes: (payload: { filePath: string; bytes: Uint8Array }) =>
+      ipcRenderer.invoke('library:bindDroppedCoverBytes', payload),
+    getFilePath: (file: File) => {
+      try {
+        return webUtils.getPathForFile(file)
+      } catch {
+        return ''
+      }
+    },
+    consumeLaunchAudioFiles: () => ipcRenderer.invoke('library:consumeLaunchAudioFiles'),
+    onLaunchAudioFiles: (callback: (filePaths: string[]) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, filePaths: string[]): void => {
+        callback(filePaths)
+      }
+      ipcRenderer.on('library:launch-audio-files', listener)
+      return () => {
+        ipcRenderer.removeListener('library:launch-audio-files', listener)
+      }
+    },
     onScanProgress: (callback: (progress: ScanProgressPayload) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, progress: ScanProgressPayload): void => {
         callback(progress)

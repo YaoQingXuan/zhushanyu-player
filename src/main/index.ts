@@ -20,6 +20,7 @@ import type {
   ExternalPlayerCommand,
   ManualLyricsSearchQuery,
   PersistedAppConfig,
+  ResolveCoverRequest,
   ResolveLyricsRequest,
   SaveLyricCardPayload,
   SaveLyricCardResult,
@@ -39,7 +40,11 @@ import {
   searchManualLyricsCandidates
 } from './lyricsEngine'
 import { parseAudioTrackDetail, scanFoldersForTracks } from './metadata'
-import { registerLocalAudioScheme, setupLocalAudioProtocolHandler } from './protocol'
+import {
+  resolveTrackCover4Tier,
+  saveManualCoverBytes
+} from './coverEngine'
+import { registerLocalAudioScheme, setupLocalAudioProtocolHandler, setupLocalCoverProtocolHandler } from './protocol'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -1136,6 +1141,47 @@ function registerIpcHandlers(): void {
     }
   )
 
+  ipcMain.handle(
+    'library:resolveTrackCover',
+    async (_event, req: ResolveCoverRequest) => {
+      return resolveTrackCover4Tier(req)
+    }
+  )
+
+  ipcMain.handle('library:replaceCoverDialog', async (event, filePath: string) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const dialogOpts: Electron.OpenDialogOptions = {
+      title: '选择本地专辑封面图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片文件', extensions: ['jpg', 'jpeg', 'png', 'webp'] }]
+    }
+    const res = win
+      ? await dialog.showOpenDialog(win, dialogOpts)
+      : await dialog.showOpenDialog(dialogOpts)
+
+    if (res.canceled || res.filePaths.length === 0) {
+      return { canceled: true, resolved: null }
+    }
+
+    const bytes = await fs.promises.readFile(res.filePaths[0])
+    const resolved = await saveManualCoverBytes(filePath, bytes)
+    return { canceled: false, resolved }
+  })
+
+  ipcMain.handle(
+    'library:bindDroppedCoverBytes',
+    async (_event, payload: { filePath: string; bytes: Uint8Array }) => {
+      if (!payload?.filePath || !payload?.bytes) return null
+      return saveManualCoverBytes(payload.filePath, payload.bytes)
+    }
+  )
+
+  ipcMain.handle('library:consumeLaunchAudioFiles', () => {
+    const files = [...pendingLaunchAudioFiles]
+    pendingLaunchAudioFiles = []
+    return files
+  })
+
   // Persistent Config
   ipcMain.handle('config:load', async () => {
     return loadAppConfig()
@@ -1146,14 +1192,44 @@ function registerIpcHandlers(): void {
   })
 }
 
+const LAUNCH_AUDIO_EXT_RE = /\.(mp3|flac|wav|m4a|ogg)$/i
+
+function extractAudioPathsFromArgv(argv: string[]): string[] {
+  const results: string[] = []
+  for (const rawArg of argv) {
+    if (!rawArg || rawArg.startsWith('-')) continue
+    const candidate = rawArg.replace(/^["']|["']$/g, '').trim()
+    if (!candidate || !LAUNCH_AUDIO_EXT_RE.test(candidate)) continue
+    try {
+      const resolved = path.resolve(candidate)
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        results.push(resolved)
+      }
+    } catch {
+      // ignore invalid path arguments
+    }
+  }
+  return results
+}
+
+let pendingLaunchAudioFiles: string[] = extractAudioPathsFromArgv(process.argv.slice(1))
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 
 if (!gotSingleInstanceLock) {
   isQuitting = true
   app.quit()
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
     restoreAndFocusMainWindow()
+    const audioFiles = extractAudioPathsFromArgv(commandLine.slice(1))
+    if (audioFiles.length > 0) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('library:launch-audio-files', audioFiles)
+      } else {
+        pendingLaunchAudioFiles.push(...audioFiles)
+      }
+    }
   })
 
   app.on('before-quit', () => {
@@ -1172,6 +1248,7 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     setupLocalAudioProtocolHandler()
+    setupLocalCoverProtocolHandler()
     registerIpcHandlers()
 
     const persisted = await loadAppConfig()

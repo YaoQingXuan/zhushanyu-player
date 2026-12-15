@@ -26,6 +26,29 @@ export type LyricsHitSource =
   | 'netease'
   | 'none'
 
+export type CoverHitSource =
+  | 'cache'
+  | 'manual'
+  | 'embedded'
+  | 'local-file'
+  | 'itunes'
+  | 'netease'
+  | 'none'
+
+export interface ResolveCoverRequest {
+  trackId: string
+  filePath: string
+  fileName: string
+  title: string
+  artist: string
+  forceRefresh?: boolean
+}
+
+export interface ResolvedCoverPayload {
+  coverUrl: string | null
+  source: CoverHitSource
+}
+
 export type AmbianceMode = 'fluid' | 'midnight' | 'stardust'
 
 /**
@@ -83,6 +106,14 @@ export interface TrayPlaybackSyncPayload {
 export interface WindowPoint {
   x: number
   y: number
+}
+
+export interface AmbientSoundConfig {
+  rainEnabled: boolean
+  rainVolume: number
+  vinylEnabled: boolean
+  vinylVolume: number
+  syncWithMusic: boolean
 }
 
 /**
@@ -305,6 +336,8 @@ export interface PersistedAppConfig {
   desktopLyricsBilingual: boolean
   /** Global lyrics language display mode: 'bilingual' (default) | 'original-only' */
   lyricsDisplayMode: LyricsDisplayMode
+  /** Procedural ambient soundscape preferences (Bamboo Rain / Vinyl Crackle) */
+  ambientSound: AmbientSoundConfig
 }
 
 export interface AetherAPI {
@@ -381,6 +414,17 @@ export interface AetherAPI {
     updateLyricsOffset: (payload: UpdateLyricsOffsetPayload) => Promise<number>
     updateLyricsSwapBilingual: (payload: UpdateLyricsSwapPayload) => Promise<boolean>
     saveLyricCardPng: (payload: SaveLyricCardPayload) => Promise<SaveLyricCardResult>
+    resolveTrackCover: (req: ResolveCoverRequest) => Promise<ResolvedCoverPayload>
+    replaceCoverDialog: (
+      filePath: string
+    ) => Promise<{ canceled: boolean; resolved: ResolvedCoverPayload | null }>
+    bindDroppedCoverBytes: (payload: {
+      filePath: string
+      bytes: Uint8Array
+    }) => Promise<ResolvedCoverPayload | null>
+    getFilePath: (file: File) => string
+    consumeLaunchAudioFiles: () => Promise<string[]>
+    onLaunchAudioFiles: (callback: (filePaths: string[]) => void) => () => void
     onScanProgress: (callback: (progress: ScanProgressPayload) => void) => () => void
   }
   config: {

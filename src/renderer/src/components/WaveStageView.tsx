@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import defaultAppIcon from '../assets/app-icon.png'
+import { AmbientTriggerButton } from './AmbientPopover'
 import {
   ArrowUpDown,
   Bookmark,
@@ -1476,6 +1477,8 @@ export const WaveStageView: React.FC<WaveStageViewProps> = ({
           >
             <PictureInPicture2 className="h-3.5 w-3.5" />
           </button>
+
+          <AmbientTriggerButton compact onShowToast={showToast} />
         </div>
       </div>
 
